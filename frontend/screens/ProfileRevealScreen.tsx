@@ -55,51 +55,52 @@ export function ProfileRevealScreen({
         <p>{currentSelf.optimizationGoal}</p>
       </article>
 
-      {/* Optional reference photo upload */}
-      <div className="photo-upload-section">
-        <p className="photo-upload-label">
-          Add a photo of yourself — future selves will be generated with your likeness.
-        </p>
+      {process.env.NEXT_PUBLIC_ENABLE_GENERATED_AVATARS === "true" && (
+        <div className="photo-upload-section">
+          <p className="photo-upload-label">
+            Add a photo of yourself — future selves will be generated with your likeness.
+          </p>
 
-        <div className="photo-upload-row">
-          {preview ? (
-            <img src={preview} alt="Your reference photo" className="photo-preview" />
-          ) : (
-            <div className="photo-preview-placeholder" aria-hidden="true">
-              <span>?</span>
+          <div className="photo-upload-row">
+            {preview ? (
+              <img src={preview} alt="Your reference photo" className="photo-preview" />
+            ) : (
+              <div className="photo-preview-placeholder" aria-hidden="true">
+                <span>?</span>
+              </div>
+            )}
+
+            <div className="photo-upload-controls">
+              <button
+                type="button"
+                className="ghost-button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploadState === "uploading"}
+              >
+                {preview ? "Change photo" : "Upload photo"}
+              </button>
+
+              {uploadState === "uploading" && (
+                <span className="photo-status">Uploading…</span>
+              )}
+              {uploadState === "done" && (
+                <span className="photo-status photo-status-ok">Saved</span>
+              )}
+              {uploadState === "error" && (
+                <span className="photo-status photo-status-err">Upload failed — you can continue without it.</span>
+              )}
             </div>
-          )}
-
-          <div className="photo-upload-controls">
-            <button
-              type="button"
-              className="ghost-button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={uploadState === "uploading"}
-            >
-              {preview ? "Change photo" : "Upload photo"}
-            </button>
-
-            {uploadState === "uploading" && (
-              <span className="photo-status">Uploading…</span>
-            )}
-            {uploadState === "done" && (
-              <span className="photo-status photo-status-ok">Saved</span>
-            )}
-            {uploadState === "error" && (
-              <span className="photo-status photo-status-err">Upload failed — you can continue without it.</span>
-            )}
           </div>
-        </div>
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          className="visually-hidden"
-          onChange={handleFileChange}
-        />
-      </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="visually-hidden"
+            onChange={handleFileChange}
+          />
+        </div>
+      )}
 
       <button type="button" onClick={onContinue} className="primary-cta">
         View future selves

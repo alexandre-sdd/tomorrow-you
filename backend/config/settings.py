@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     # Avatar generation
     # ------------------------------------------------------------------
+    enable_generated_avatars: bool = False
     avatar_provider: str = _runtime.app.avatar_provider  # "mistral" | "gemini"
     gemini_api_key: str | None = None
     # Mistral model used for the image generation agent

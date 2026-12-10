@@ -265,6 +265,9 @@ async def upload_user_photo(
     Supports JPEG and PNG. The photo is optional — avatar generation works
     without it by relying solely on the AI-generated avatar_prompt.
     """
+    if not settings.enable_generated_avatars:
+        raise HTTPException(status_code=404, detail="Reference photos are disabled.")
+
     if file.content_type not in ("image/jpeg", "image/png", "image/webp"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

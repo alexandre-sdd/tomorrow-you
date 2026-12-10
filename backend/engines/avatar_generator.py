@@ -18,8 +18,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from mistralai import Mistral
-from mistralai.models import ToolFileChunk
+from mistralai.client import Mistral
+from mistralai.client.models import ToolFileChunk
 
 from backend.config.settings import get_settings
 from backend.models.schemas import SelfCard
@@ -52,7 +52,11 @@ class AvatarGenerator:
 
     def __init__(self) -> None:
         self.settings = get_settings()
-        self.client = Mistral(api_key=self.settings.mistral_api_key)
+        self.client = (
+            Mistral(api_key=self.settings.mistral_api_key)
+            if self.settings.enable_generated_avatars
+            else None
+        )
 
     # ------------------------------------------------------------------
     # Public API
@@ -64,6 +68,9 @@ class AvatarGenerator:
 
         Returns the served URL of the saved PNG, or None if generation fails.
         """
+        if self.client is None:
+            return None
+
         try:
             agent_id = await self._get_or_create_agent()
             prompt = self._build_prompt(self_card, session_id)

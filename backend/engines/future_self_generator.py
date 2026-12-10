@@ -4,7 +4,7 @@ import hashlib
 import uuid
 from dataclasses import dataclass, field
 
-from mistralai import Mistral
+from mistralai.client import Mistral
 
 from backend.config.runtime import get_runtime_config
 from backend.config.settings import get_settings

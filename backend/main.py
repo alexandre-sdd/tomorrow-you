@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
 from backend.config.settings import get_settings
 from backend.routers.conversation import router as conversation_router
@@ -37,7 +37,18 @@ app.include_router(pipeline_router)
 # URL pattern: /avatars/{session_id}/avatars/{self_id}.png
 avatar_storage_dir = Path(settings.storage_root)
 avatar_storage_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/avatars", StaticFiles(directory=str(avatar_storage_dir)), name="avatars")
+if settings.enable_generated_avatars:
+    @app.get("/avatars/{session_id}/avatars/{filename}", include_in_schema=False)
+    async def avatar(session_id: str, filename: str) -> FileResponse:
+        path = (avatar_storage_dir / session_id / "avatars" / filename).resolve()
+        if (
+            not path.is_relative_to(avatar_storage_dir.resolve())
+            or path.parent.name != "avatars"
+            or path.suffix != ".png"
+            or not path.is_file()
+        ):
+            raise HTTPException(status_code=404, detail="Avatar not found")
+        return FileResponse(path, media_type="image/png")
 
 
 @app.get("/health")

@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+**/.env
+**/.env.*
+**/__pycache__
+**/.venv
+frontend/node_modules
+frontend/.next
+frontend/tsconfig.tsbuildinfo
+storage
+demo
+notebooks

@@ -137,3 +137,26 @@ serverless ephemeral filesystems; move to durable storage for production.
 - Product architecture overview: [architecture.md](architecture.md)
 - Backend infra notes: [backend/AGENT_INFRASTRUCTURE.md](backend/AGENT_INFRASTRUCTURE.md)
 - Engine internals: [backend/engines/README.md](backend/engines/README.md)
+
+## Railway demo
+
+Deploy the repo root as one Railway service. The Dockerfile builds Next.js and
+runs FastAPI on loopback. Railway routes to Next.js on port 3000, and Next.js
+proxies `/api/*` to FastAPI. The service health check uses `/api/health`.
+
+1. Set `PORT=3000` and attach a volume mounted at `/data`. The Dockerfile
+   sets `STORAGE_PATH=/data/sessions`. Keep the service at one replica.
+2. Set `MISTRAL_API_KEY`, `MISTRAL_AGENT_ID_PROFILE_EXTRACTION`,
+   `MISTRAL_AGENT_ID_CURRENT_SELF_GENERATION`, and
+   `MISTRAL_AGENT_ID_FUTURE_SELF`. Verify that all three agent IDs belong to
+   the workspace used by the API key. The interview agent ID is optional.
+3. Set `ELEVENLABS_API_KEY` and `ELEVENLABS_DEFAULT_VOICE_ID`. Use a scoped
+   key with a credit quota. Generic avatars are the default. They use the
+   existing initials and colors and keep photo upload disabled.
+4. Verify `/api/health` and complete one scripted voice session through
+   transcription, profile generation, two future selves, speech playback
+   and a follow-up branch before sharing the URL.
+
+Session files persist on the volume. The interview also uses an in-memory
+cache, so a restart can reset context for an interview in progress. Use a
+fictional scenario when verifying the demo.

@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from mistralai import Mistral
+from mistralai.client import Mistral
 
 from backend.config.settings import get_settings
 from backend.models.schemas import (
