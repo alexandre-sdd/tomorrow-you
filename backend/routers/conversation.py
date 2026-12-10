@@ -17,7 +17,6 @@ from backend.engines import (
     ContextResolver,
     ElevenLabsInterviewVoiceService,
     ElevenLabsVoiceError,
-    MistralChatClient,
     MistralChatConfig,
     PromptComposer,
     PromptComposerConfig,
@@ -25,6 +24,7 @@ from backend.engines import (
     looks_like_placeholder_voice_id,
 )
 from backend.engines.context_resolver import ContextResolutionError
+from backend.engines.text_generation import create_text_chat_client
 from backend.models.schemas import (
     ConversationTranscribeRequest,
     ConversationTranscribeResponse,
@@ -240,9 +240,8 @@ async def conversation_reply(
 
     # 3. Build stateless engine objects (constructed per-request — no shared mutable state)
     composer = PromptComposer(PromptComposerConfig())
-    client = MistralChatClient(
-        api_key=settings.mistral_api_key,
-        config=MistralChatConfig(model=settings.mistral_model),
+    client = create_text_chat_client(
+        settings, MistralChatConfig(model=settings.mistral_model), persona=True
     )
 
     # 4. Pre-populate history from client, build session
@@ -253,7 +252,7 @@ async def conversation_reply(
         history=[{"role": m.role, "content": m.content} for m in request.history],
     )
 
-    # 5. MistralChatClient uses blocking urllib — run off the async event loop
+    # 5. Run the blocking chat request off the async event loop.
     try:
         reply_text = await asyncio.to_thread(session.reply, request.message)
     except RuntimeError as exc:
@@ -386,9 +385,8 @@ async def _stream_conversation_reply(
     """
     # Build stateless engine objects
     composer = PromptComposer(PromptComposerConfig())
-    client = MistralChatClient(
-        api_key=settings.mistral_api_key,
-        config=MistralChatConfig(model=settings.mistral_model),
+    client = create_text_chat_client(
+        settings, MistralChatConfig(model=settings.mistral_model), persona=True
     )
 
     # Pre-populate history from client, build session
@@ -410,7 +408,7 @@ async def _stream_conversation_reply(
         # Use asyncio.to_thread to run blocking stream in thread pool
         # and yield chunks as they arrive
         def _sync_stream_generator():
-            """Blocking generator that streams chunks from MistralClient"""
+            """Stream chunks from the configured text provider."""
             for chunk in session.stream_reply(message):
                 yield chunk
         

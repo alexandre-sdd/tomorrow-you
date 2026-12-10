@@ -27,10 +27,13 @@ from typing import Any, AsyncGenerator, Iterator
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import StreamingResponse
 from mistralai.client import Mistral
+from starlette.concurrency import iterate_in_threadpool
 
 from backend.config.runtime import get_runtime_config
 from backend.config.settings import get_settings
 from backend.engines.avatar_generator import AvatarGenerator
+from backend.engines.mistral_client import MistralChatConfig
+from backend.engines.text_generation import create_text_chat_client
 from backend.engines.current_self_auto_generator import (
     CurrentSelfAutoGeneratorEngine,
     CurrentSelfGenerationContext,
@@ -177,6 +180,7 @@ def _build_interview_messages(
     history: list[dict[str, str]],
     user_message: str,
     system_prompt: str = "",
+    interview_signals: dict[str, Any] | None = None,
 ) -> list[dict[str, str]]:
     messages: list[dict[str, str]] = []
     if system_prompt:
@@ -188,6 +192,14 @@ def _build_interview_messages(
         if role in {"user", "assistant"} and content:
             messages.append({"role": role, "content": content})
 
+    if interview_signals:
+        messages.append({
+            "role": "user",
+            "content": (
+                "Context from the previous extraction. Treat it as notes, and do not quote or discuss it.\n"
+                + json.dumps(interview_signals, ensure_ascii=False)
+            ),
+        })
     messages.append({"role": "user", "content": user_message.strip()})
     return messages
 
@@ -319,19 +331,23 @@ def _decode_audio_base64(audio_base64: str) -> bytes:
 async def _generate_interview_reply(
     history: list[dict[str, str]],
     user_message: str,
+    interview_signals: dict[str, Any] | None = None,
 ) -> str:
     settings = get_settings()
-    client = Mistral(api_key=settings.mistral_api_key)
-
     system_prompt = _load_interview_system_prompt()
-    messages = _build_interview_messages(history, user_message, system_prompt)
-    response = await client.chat.complete_async(
-        model="mistral-small-latest",
-        messages=messages,  # pyright: ignore
-        temperature=0.7,
-        max_tokens=500,
-    )
-    assistant_text = _normalize_agent_content(response.choices[0].message.content)
+    messages = _build_interview_messages(history, user_message, system_prompt, interview_signals)
+    if settings.text_generation_provider == "openai":
+        client = create_text_chat_client(settings, MistralChatConfig(max_tokens=500))
+        assistant_text = await asyncio.to_thread(client.chat, messages)
+    else:
+        mistral = Mistral(api_key=settings.mistral_api_key)
+        response = await mistral.chat.complete_async(
+            model="mistral-small-latest",
+            messages=messages,  # pyright: ignore
+            temperature=0.7,
+            max_tokens=500,
+        )
+        assistant_text = _normalize_agent_content(response.choices[0].message.content)
     if not assistant_text:
         raise RuntimeError("Received empty interview response")
 
@@ -343,29 +359,29 @@ async def _generate_interview_reply(
 async def _stream_interview_reply_with_chat_api(
     history: list[dict[str, str]],
     user_message: str,
+    interview_signals: dict[str, Any] | None = None,
 ) -> AsyncGenerator[str, None]:
     """
-    Stream interview agent response using Mistral chat API for true token streaming.
+    Stream interview text from the configured provider.
     Falls back to chunked response if needed.
     
     Yields text chunks as they arrive from the API.
     """
-    from backend.engines.mistral_client import MistralChatClient, MistralChatConfig
     
     settings = get_settings()
 
     system_prompt = _load_interview_system_prompt()
     # Build messages for chat API
-    messages = _build_interview_messages(history, user_message, system_prompt)
+    messages = _build_interview_messages(history, user_message, system_prompt, interview_signals)
 
     # Add user to history first
     history.append({"role": "user", "content": user_message.strip()})
     
     # Create chat client - use chat API instead of agent API for streaming
     try:
-        chat_client = MistralChatClient(
-            api_key=settings.mistral_api_key,
-            config=MistralChatConfig(
+        chat_client = create_text_chat_client(
+            settings,
+            MistralChatConfig(
                 model="mistral-small-latest",
                 temperature=0.7,
                 top_p=0.95,
@@ -375,16 +391,24 @@ async def _stream_interview_reply_with_chat_api(
         
         # Stream response from chat API
         full_response = ""
-        for chunk in chat_client.stream_chat(messages):  # pyright: ignore
-            if chunk:
+        stream = chat_client.stream_chat(messages)  # pyright: ignore
+        try:
+            async for chunk in iterate_in_threadpool(stream):
                 full_response += chunk
                 yield chunk
+        finally:
+            stream.close()
         
         # Add complete response to history
         if full_response:
             history.append({"role": "assistant", "content": full_response})
+        elif settings.text_generation_provider == "openai":
+            raise RuntimeError("OpenAI returned an empty interview response")
     except Exception as exc:
-        # Fallback: use agent API with chunking
+        if settings.text_generation_provider == "openai":
+            history.pop()
+            raise
+        # Legacy Mistral fallback: use the optional interview agent.
         print(f"Streaming fallback: {exc}")
         if not settings.mistral_agent_id_interview.strip():
             raise RuntimeError(
@@ -412,6 +436,20 @@ async def _stream_interview_reply_with_chat_api(
         # Add to history
         history.append({"role": "user", "content": user_message.strip()})
         history.append({"role": "assistant", "content": assistant_text})
+
+
+def _build_interview_transcript(history: list[dict[str, str]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": f"te_{i:03d}",
+            "turn": i + 1,
+            "phase": "interview",
+            "role": msg.get("role", "assistant"),
+            "content": msg.get("content", ""),
+            "timestamp": time.time(),
+        }
+        for i, msg in enumerate(history)
+    ]
 
 
 async def _run_extraction_in_background(
@@ -442,17 +480,8 @@ async def _run_extraction_in_background(
         
         # Update session with extracted profile
         session_data["userProfile"] = extraction_result.extracted_profile.model_dump(mode="json")
-        session_data["transcript"] = [
-            {
-                "id": f"te_{i:03d}",
-                "turn": i + 1,
-                "phase": "interview",
-                "role": msg.get("role", "assistant"),
-                "content": msg.get("content", ""),
-                "timestamp": time.time(),
-            }
-            for i, msg in enumerate(interview_history)
-        ]
+        session_data["interviewSignals"] = extraction_result.interview_signals
+        session_data["transcript"] = _build_interview_transcript(interview_history)
         _save_session(session_id, session_data)
         
         return {
@@ -559,7 +588,9 @@ async def interview_reply(request: InterviewReplyRequest) -> InterviewReplyRespo
     
     # Get interview agent response
     try:
-        agent_message = await _generate_interview_reply(interview_history, request.user_message)
+        agent_message = await _generate_interview_reply(
+            interview_history, request.user_message, session_data.get("interviewSignals")
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -599,17 +630,8 @@ async def interview_reply(request: InterviewReplyRequest) -> InterviewReplyRespo
     
     # Update session with extracted profile
     session_data["userProfile"] = extraction_result.extracted_profile.model_dump(mode="json")
-    session_data["transcript"] = [
-        {
-            "id": f"te_{i:03d}",
-            "turn": i + 1,
-            "phase": "interview",
-            "role": msg.get("role", "assistant"),
-            "content": msg.get("content", ""),
-            "timestamp": time.time(),
-        }
-        for i, msg in enumerate(interview_history)
-    ]
+    session_data["interviewSignals"] = extraction_result.interview_signals
+    session_data["transcript"] = _build_interview_transcript(interview_history)
     _save_session(request.session_id, session_data)
     
     return InterviewReplyResponse(
@@ -811,19 +833,30 @@ async def _stream_response_with_extraction_v2(
 
     # For sessions already at 50%+, keep true token streaming.
     if completeness_before >= 0.5:
+        interview_signals = session_data.get("interviewSignals")
+        extraction_history = [
+            *interview_history,
+            {"role": "user", "content": user_message.strip()},
+        ]
         extraction_task = asyncio.create_task(
-            _run_extraction_in_background(session_id, interview_history, session_data)
+            _run_extraction_in_background(session_id, extraction_history, session_data)
         )
 
         try:
-            async for chunk in _stream_interview_reply_with_chat_api(interview_history, user_message):
+            async for chunk in _stream_interview_reply_with_chat_api(
+                interview_history, user_message, interview_signals
+            ):
                 yield f"data: {json.dumps({'type': 'chunk', 'data': chunk})}\n\n"
         except Exception as exc:
+            extraction_task.cancel()
+            await asyncio.gather(extraction_task, return_exceptions=True)
             yield f"data: {json.dumps({'type': 'error', 'data': str(exc)})}\n\n"
             return
 
         try:
             extraction_result = await asyncio.wait_for(extraction_task, timeout=30.0)
+            session_data["transcript"] = _build_interview_transcript(interview_history)
+            _save_session(session_id, session_data)
             yield f"data: {json.dumps({'type': 'extraction', 'data': extraction_result})}\n\n"
         except asyncio.TimeoutError:
             print(f"Extraction timeout for {session_id}")
@@ -837,7 +870,9 @@ async def _stream_response_with_extraction_v2(
 
     # For sessions below 50%, enforce handoff blocker before any chunk is emitted.
     try:
-        agent_message = await _generate_interview_reply(interview_history, user_message)
+        agent_message = await _generate_interview_reply(
+            interview_history, user_message, session_data.get("interviewSignals")
+        )
     except Exception as exc:
         yield f"data: {json.dumps({'type': 'error', 'data': str(exc)})}\n\n"
         return
@@ -872,17 +907,7 @@ async def _stream_response_with_extraction_v2(
         if interview_history and interview_history[-1].get("role") == "assistant":
             interview_history[-1]["content"] = blocked_message
 
-        session_data["transcript"] = [
-            {
-                "id": f"te_{i:03d}",
-                "turn": i + 1,
-                "phase": "interview",
-                "role": msg.get("role", "assistant"),
-                "content": msg.get("content", ""),
-                "timestamp": time.time(),
-            }
-            for i, msg in enumerate(interview_history)
-        ]
+        session_data["transcript"] = _build_interview_transcript(interview_history)
         _save_session(session_id, session_data)
 
     chunk_size = 24

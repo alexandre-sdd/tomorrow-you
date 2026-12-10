@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings
 
 from .runtime import get_runtime_config
@@ -24,15 +25,19 @@ def _resolve_storage_path(path_value: str) -> str:
 
 class Settings(BaseSettings):
     # ------------------------------------------------------------------
-    # Mistral
+    # Text generation
     # ------------------------------------------------------------------
-    mistral_api_key: str
+    text_generation_provider: Literal["mistral", "openai"] = "mistral"
+    openai_api_key: str = ""
+    openai_model: str = "gpt-5.4-mini"
+    openai_persona_model: str = "gpt-5.4"
+    mistral_api_key: str = ""
     mistral_model: str = _runtime.app.mistral_model
 
     # Mistral Agent IDs — one per agent created on la Plateforme
     # Create agents at https://console.mistral.ai/agents
     # Paste system prompts from prompts/<agent_name>.md into agent builder
-    mistral_agent_id_future_self: str  # e.g. ag:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+    mistral_agent_id_future_self: str = ""  # e.g. ag:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
     mistral_agent_id_interview: str = ""  # Optional: for interview agent (can use base model)
     mistral_agent_id_profile_extraction: str = ""  # For incremental profile extraction
     mistral_agent_id_current_self_generation: str = ""  # For CurrentSelf auto-generation
@@ -90,9 +95,23 @@ class Settings(BaseSettings):
     def model_post_init(self, __context: object) -> None:
         self.storage_path = _resolve_storage_path(self.storage_path)
 
+    @model_validator(mode="after")
+    def validate_provider_configuration(self) -> Settings:
+        if self.text_generation_provider == "openai":
+            if not self.openai_api_key.strip():
+                raise ValueError("OPENAI_API_KEY is required for OpenAI text generation")
+        elif not self.mistral_api_key.strip() or not self.mistral_agent_id_future_self.strip():
+            raise ValueError(
+                "MISTRAL_API_KEY and MISTRAL_AGENT_ID_FUTURE_SELF are required for Mistral text generation"
+            )
+        if self.enable_generated_avatars and not self.mistral_api_key.strip():
+            raise ValueError("MISTRAL_API_KEY is required for generated avatars")
+        return self
+
     model_config = {
         "env_file": str(_PROJECT_ROOT / ".env"),
         "env_file_encoding": "utf-8",
+        "hide_input_in_errors": True,
     }
 
 

@@ -146,16 +146,17 @@ proxies `/api/*` to FastAPI. The service health check uses `/api/health`.
 
 1. Set `PORT=3000` and attach a volume mounted at `/data`. The Dockerfile
    sets `STORAGE_PATH=/data/sessions`. Keep the service at one replica.
-2. Set `MISTRAL_API_KEY`, `MISTRAL_AGENT_ID_PROFILE_EXTRACTION`,
-   `MISTRAL_AGENT_ID_CURRENT_SELF_GENERATION`, and
-   `MISTRAL_AGENT_ID_FUTURE_SELF`. Verify that all three agent IDs belong to
-   the workspace used by the API key. The interview agent ID is optional.
+2. For OpenAI, set `TEXT_GENERATION_PROVIDER=openai` and `OPENAI_API_KEY`.
+   See the [agent infrastructure guide](backend/AGENT_INFRASTRUCTURE.md) for
+   model variables and prompts. For Mistral, set `TEXT_GENERATION_PROVIDER=mistral`,
+   `MISTRAL_API_KEY` and the three agent IDs listed in `.env.example`.
 3. Set `ELEVENLABS_API_KEY` and `ELEVENLABS_DEFAULT_VOICE_ID`. Use a scoped
    key with a credit quota. Generic avatars are the default. They use the
    existing initials and colors and keep photo upload disabled.
-4. Verify `/api/health` and complete one scripted voice session through
-   transcription, profile generation, two future selves, speech playback
-   and a follow-up branch before sharing the URL.
+4. Verify the homepage and `/api/health` with placeholder credentials.
+   Restrict access before enabling real provider credentials. With approval,
+   verify one fictional voice session through transcription, profile generation,
+   future selves, speech playback and a follow-up branch.
 
 Session files persist on the volume. The interview also uses an in-memory
 cache, so a restart can reset context for an interview in progress. Use a

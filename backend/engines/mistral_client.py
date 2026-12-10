@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from typing import Any, Iterable, Iterator
+from typing import Any, Generator, Iterable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -27,24 +27,25 @@ class MistralChatConfig:
     endpoint: str = _runtime.endpoint
 
 
-class MistralChatClient:
-    """Thin Mistral chat client supporting sync and streaming responses."""
+class ChatCompletionsClient:
+    """Shared HTTP transport for compatible chat completions APIs."""
 
-    def __init__(self, api_key: str | None = None, config: MistralChatConfig | None = None) -> None:
-        self.config = config or MistralChatConfig()
-        self.api_key = (api_key or os.getenv("MISTRAL_API_KEY") or "").strip()
-        if not self.api_key:
-            raise ValueError("MISTRAL_API_KEY is required")
+    provider = "Chat Completions"
+    error_type = RuntimeError
+
+    def __init__(self, api_key: str, config: MistralChatConfig) -> None:
+        self.config = config
+        self.api_key = api_key
 
     def chat(self, messages: Iterable[ChatMessage]) -> str:
         payload = self._build_payload(messages=messages, stream=False)
         response_obj = self._post_json(payload)
         text = self._extract_chat_text(response_obj)
         if not text:
-            raise MistralClientError("Mistral returned an empty response")
+            raise self.error_type(f"{self.provider} returned an empty response")
         return text
 
-    def stream_chat(self, messages: Iterable[ChatMessage]) -> Iterator[str]:
+    def stream_chat(self, messages: Iterable[ChatMessage]) -> Generator[str, None, None]:
         payload = self._build_payload(messages=messages, stream=True)
         request = self._build_request(payload)
 
@@ -72,7 +73,7 @@ class MistralChatClient:
         except HTTPError as exc:
             raise self._http_error(exc) from exc
         except URLError as exc:
-            raise MistralClientError(f"Failed to reach Mistral API: {exc}") from exc
+            raise self.error_type(f"Failed to reach {self.provider} API: {exc}") from exc
 
     def _build_payload(self, messages: Iterable[ChatMessage], stream: bool) -> dict[str, Any]:
         return {
@@ -106,29 +107,29 @@ class MistralChatClient:
         except HTTPError as exc:
             raise self._http_error(exc) from exc
         except URLError as exc:
-            raise MistralClientError(f"Failed to reach Mistral API: {exc}") from exc
+            raise self.error_type(f"Failed to reach {self.provider} API: {exc}") from exc
 
         try:
             parsed = json.loads(raw)
         except json.JSONDecodeError as exc:
-            raise MistralClientError("Mistral returned invalid JSON") from exc
+            raise self.error_type(f"{self.provider} returned invalid JSON") from exc
 
         if not isinstance(parsed, dict):
-            raise MistralClientError("Mistral returned an unexpected payload type")
+            raise self.error_type(f"{self.provider} returned an unexpected payload type")
         return parsed
 
     def _extract_chat_text(self, response_obj: dict[str, Any]) -> str:
         choices = response_obj.get("choices")
         if not isinstance(choices, list) or not choices:
-            raise MistralClientError("Mistral response missing choices")
+            raise self.error_type(f"{self.provider} response missing choices")
 
         first = choices[0]
         if not isinstance(first, dict):
-            raise MistralClientError("Mistral choice payload is invalid")
+            raise self.error_type(f"{self.provider} choice payload is invalid")
 
         message = first.get("message")
         if not isinstance(message, dict):
-            raise MistralClientError("Mistral response missing message")
+            raise self.error_type(f"{self.provider} response missing message")
 
         return self._normalize_content(message.get("content"), strip=True)
 
@@ -165,11 +166,24 @@ class MistralChatClient:
 
         return ""
 
-    def _http_error(self, exc: HTTPError) -> MistralClientError:
+    def _http_error(self, exc: HTTPError) -> RuntimeError:
         try:
             body = exc.read().decode("utf-8", errors="ignore")
         except Exception:
             body = ""
 
         detail = body.strip() or f"HTTP {exc.code}"
-        return MistralClientError(f"Mistral API error: {detail}")
+        return self.error_type(f"{self.provider} API error: {detail}")
+
+
+class MistralChatClient(ChatCompletionsClient):
+    """Mistral chat and streaming using the configured model and sampling settings."""
+
+    provider = "Mistral"
+    error_type = MistralClientError
+
+    def __init__(self, api_key: str | None = None, config: MistralChatConfig | None = None) -> None:
+        resolved_key = (api_key or os.getenv("MISTRAL_API_KEY") or "").strip()
+        if not resolved_key:
+            raise ValueError("MISTRAL_API_KEY is required")
+        super().__init__(resolved_key, config or MistralChatConfig())

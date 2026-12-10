@@ -21,6 +21,8 @@ from backend.models.schemas import (
     VisualStyle,
 )
 
+from .text_generation import complete_openai_json
+
 # ---------------------------------------------------------------------------
 # JSON schema for current self generation (Mistral enforcement)
 # ---------------------------------------------------------------------------
@@ -136,10 +138,10 @@ class CurrentSelfAutoGeneratorEngine:
     """
 
     def __init__(self, mistral_client: Mistral | None = None):
-        self.client = mistral_client or Mistral(
-            api_key=get_settings().mistral_api_key
-        )
         self.settings = get_settings()
+        self.client = mistral_client
+        if self.client is None and self.settings.text_generation_provider == "mistral":
+            self.client = Mistral(api_key=self.settings.mistral_api_key)
 
     async def generate(
         self, ctx: CurrentSelfGenerationContext
@@ -159,22 +161,28 @@ class CurrentSelfAutoGeneratorEngine:
         # Build generation prompt
         prompt = self._build_generation_prompt(ctx.user_profile)
 
-        if not self.settings.mistral_agent_id_current_self_generation.strip():
-            raise ValueError(
-                "MISTRAL_AGENT_ID_CURRENT_SELF_GENERATION is not configured. "
-                "Set it in .env to use the preconfigured current-self generation agent."
+        if self.settings.text_generation_provider == "openai":
+            raw_json = await complete_openai_json(
+                self.settings, prompt, CURRENT_SELF_RESPONSE_FORMAT, max_tokens=1200, persona=True
+            )
+        else:
+            if not self.settings.mistral_agent_id_current_self_generation.strip():
+                raise ValueError(
+                    "MISTRAL_AGENT_ID_CURRENT_SELF_GENERATION is not configured. "
+                    "Set it in .env to use the preconfigured current-self generation agent."
+                )
+
+            # Call Mistral agent with JSON schema enforcement
+            assert self.client is not None
+            response = await self.client.agents.complete_async(
+                agent_id=self.settings.mistral_agent_id_current_self_generation,
+                messages=[{"role": "user", "content": prompt}],
+                response_format=CURRENT_SELF_RESPONSE_FORMAT,  # pyright: ignore
             )
 
-        # Call Mistral agent with JSON schema enforcement
-        response = await self.client.agents.complete_async(
-            agent_id=self.settings.mistral_agent_id_current_self_generation,
-            messages=[{"role": "user", "content": prompt}],
-            response_format=CURRENT_SELF_RESPONSE_FORMAT,  # pyright: ignore
-        )
-        
-        raw_json = response.choices[0].message.content
+            raw_json = response.choices[0].message.content
         if not raw_json:
-            raise ValueError("Mistral returned empty current self generation")
+            raise ValueError("Text provider returned empty current-self generation")
         
         # Parse and validate
         try:

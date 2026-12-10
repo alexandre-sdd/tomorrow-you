@@ -280,7 +280,7 @@ async def generate_future_selves(
                 branch_name=parent_branch_name,
                 self_id=request.parent_self_id,
                 self_name=parent_self.name,
-                api_key=settings.mistral_api_key,
+                settings=settings,
             )
         except Exception:
             # Best-effort enrichment: generation still proceeds if extraction fails.

@@ -8,8 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from backend.config.runtime import get_runtime_config
+from backend.config.settings import Settings
 
 from .mistral_client import MistralChatClient, MistralChatConfig
+from .text_generation import create_text_chat_client
 
 _runtime = get_runtime_config()
 _memory_cfg = _runtime.conversation_memory
@@ -93,7 +95,8 @@ def analyze_and_persist_transcript_insights(
     branch_name: str,
     self_id: str | None,
     self_name: str | None,
-    api_key: str,
+    api_key: str = "",
+    settings: Settings | None = None,
 ) -> list[dict[str, str]]:
     """
     Analyze branch transcript with LLM and persist extracted insights to:
@@ -103,7 +106,7 @@ def analyze_and_persist_transcript_insights(
     if not _memory_cfg.enabled or not _extract_cfg.enabled:
         return []
 
-    if not api_key.strip():
+    if settings is None and not api_key.strip():
         return []
 
     session_dir = Path(storage_root) / session_id
@@ -116,7 +119,7 @@ def analyze_and_persist_transcript_insights(
     insights: list[dict[str, str]] = []
     if convo_entries:
         clipped_entries = convo_entries[-_extract_cfg.max_messages_for_analysis :]
-        raw_output = _extract_insights_with_llm(clipped_entries, api_key=api_key)
+        raw_output = _extract_insights_with_llm(clipped_entries, api_key=api_key, settings=settings)
         insights = _parse_insights(raw_output)
 
     now = time.time()
@@ -163,7 +166,9 @@ def _select_branch_conversation_entries(
     return selected
 
 
-def _extract_insights_with_llm(entries: list[dict[str, str]], *, api_key: str) -> str:
+def _extract_insights_with_llm(
+    entries: list[dict[str, str]], *, api_key: str, settings: Settings | None = None
+) -> str:
     chat_cfg = MistralChatConfig(
         model=_extract_cfg.model,
         temperature=_extract_cfg.temperature,
@@ -171,7 +176,11 @@ def _extract_insights_with_llm(entries: list[dict[str, str]], *, api_key: str) -
         max_tokens=_extract_cfg.max_tokens,
         timeout_seconds=_extract_cfg.timeout_seconds,
     )
-    client = MistralChatClient(api_key=api_key, config=chat_cfg)
+    client = (
+        create_text_chat_client(settings, chat_cfg)
+        if settings is not None
+        else MistralChatClient(api_key=api_key, config=chat_cfg)
+    )
     transcript_block = "\n".join(
         f"{idx + 1}. [{item['role'].upper()}] {item['content']}"
         for idx, item in enumerate(entries)

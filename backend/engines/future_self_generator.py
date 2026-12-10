@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
 
 from mistralai.client import Mistral
 
@@ -16,7 +19,16 @@ from backend.models.schemas import (
     VisualStyle,
 )
 
+from .text_generation import complete_openai_json
+
 _runtime_fg = get_runtime_config().future_generation
+
+
+@cache
+def _load_future_self_system_prompt() -> str:
+    path = Path(__file__).resolve().parents[2] / "prompts" / "future_self_generation.md"
+    # The Markdown also contains setup notes, example output and a test checklist.
+    return path.read_text(encoding="utf-8").split("```text\n", 1)[1].split("\n```", 1)[0]
 
 # ---------------------------------------------------------------------------
 # Content-hashed ID generation
@@ -269,7 +281,11 @@ class FutureSelfGenerator:
 
     def __init__(self) -> None:
         self.settings = get_settings()
-        self.client = Mistral(api_key=self.settings.mistral_api_key)
+        self.client = (
+            Mistral(api_key=self.settings.mistral_api_key)
+            if self.settings.text_generation_provider == "mistral"
+            else None
+        )
 
     # ------------------------------------------------------------------
     # Public API — single entry point for all depths
@@ -292,21 +308,35 @@ class FutureSelfGenerator:
         """
         user_message = self._build_message(ctx)
 
-        response = await self.client.agents.complete_async(
-            agent_id=self.settings.mistral_agent_id_future_self,
-            messages=[{"role": "user", "content": user_message}],
-            response_format=FUTURE_SELF_RESPONSE_FORMAT,  # pyright: ignore[reportArgumentType]
-        )
+        if self.settings.text_generation_provider == "openai":
+            response_format = deepcopy(FUTURE_SELF_RESPONSE_FORMAT)
+            cards_schema = response_format["json_schema"]["schema"]["properties"]["future_selves"]
+            cards_schema.update(minItems=ctx.count, maxItems=ctx.count)
+            raw_json = await complete_openai_json(
+                self.settings,
+                user_message,
+                response_format,
+                max_tokens=3600,
+                persona=True,
+                system_prompt=_load_future_self_system_prompt(),
+            )
+        else:
+            assert self.client is not None
+            response = await self.client.agents.complete_async(
+                agent_id=self.settings.mistral_agent_id_future_self,
+                messages=[{"role": "user", "content": user_message}],
+                response_format=FUTURE_SELF_RESPONSE_FORMAT,  # pyright: ignore[reportArgumentType]
+            )
 
-        raw_json = response.choices[0].message.content
+            raw_json = response.choices[0].message.content
         if not raw_json:
-            raise ValueError("Mistral returned an empty response")
+            raise ValueError("Text provider returned an empty future-self response")
 
         try:
             raw_output = RawFutureSelvesOutput.model_validate_json(raw_json)  # pyright: ignore[reportArgumentType]
         except Exception as exc:
             raise ValueError(
-                f"Mistral output failed schema validation: {exc}\n"
+                f"Future-self output failed schema validation: {exc}\n"
                 f"Raw output: {raw_json[:500]}"
             ) from exc
 

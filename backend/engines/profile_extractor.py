@@ -8,7 +8,10 @@ JSON schema enforcement. Updates user profile as interview progresses.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
 from typing import Any
 
 from mistralai.client import Mistral
@@ -23,6 +26,8 @@ from backend.models.schemas import (
     RawExtractedProfileData,
     UserProfile,
 )
+
+from .text_generation import complete_openai_json
 
 # ---------------------------------------------------------------------------
 # JSON schema for profile extraction (Mistral enforcement)
@@ -150,6 +155,40 @@ PROFILE_EXTRACTION_RESPONSE_FORMAT = {
 }
 
 
+_INTERVIEW_SIGNALS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "gaps": {"type": "array", "items": {"type": "string"}},
+        "tensions": {"type": "array", "items": {"type": "string"}},
+        "implicit_signals": {"type": "array", "items": {"type": "string"}},
+        "reframe_needed": {"type": "boolean"},
+        "reframe_note": {"type": "string"},
+        "already_captured": {"type": "array", "items": {"type": "string"}},
+        "priority_question": {"type": "string"},
+    },
+    "additionalProperties": False,
+}
+
+_OPENAI_PROFILE_RESPONSE_FORMAT = deepcopy(PROFILE_EXTRACTION_RESPONSE_FORMAT)
+_openai_profile_schema = _OPENAI_PROFILE_RESPONSE_FORMAT["json_schema"]["schema"]
+_openai_profile_schema["properties"]["signals"] = {
+    **_INTERVIEW_SIGNALS_SCHEMA,
+    "required": list(_INTERVIEW_SIGNALS_SCHEMA["properties"]),
+}
+_openai_profile_schema["required"].append("signals")
+
+
+@cache
+def _load_profile_extraction_system_prompt() -> str:
+    path = Path(__file__).resolve().parents[2] / "prompts" / "profile_extraction.md"
+    return (
+        "Use the supplied JSON schema as the output contract. "
+        "The examples below illustrate extraction and interview signals. "
+        "Represent unmentioned optional profile fields with null.\n\n"
+        + path.read_text(encoding="utf-8")
+    )
+
+
 # ---------------------------------------------------------------------------
 # Extraction context and result
 # ---------------------------------------------------------------------------
@@ -170,6 +209,7 @@ class ExtractionResult:
     profile_completeness: float
     extracted_fields: dict[str, bool]
     is_ready_for_current_self_gen: bool
+    interview_signals: dict[str, Any] = field(default_factory=dict)
     
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -194,10 +234,10 @@ class ProfileExtractorEngine:
     """
 
     def __init__(self, mistral_client: Mistral | None = None):
-        self.client = mistral_client or Mistral(
-            api_key=get_settings().mistral_api_key
-        )
         self.settings = get_settings()
+        self.client = mistral_client
+        if self.client is None and self.settings.text_generation_provider == "mistral":
+            self.client = Mistral(api_key=self.settings.mistral_api_key)
 
     async def extract(self, ctx: ExtractionContext) -> ExtractionResult:
         """
@@ -215,26 +255,46 @@ class ProfileExtractorEngine:
         # Build extraction prompt
         prompt = self._build_extraction_prompt(ctx)
 
-        if not self.settings.mistral_agent_id_profile_extraction.strip():
-            raise ValueError(
-                "MISTRAL_AGENT_ID_PROFILE_EXTRACTION is not configured. "
-                "Set it in .env to use the preconfigured profile extraction agent."
+        if self.settings.text_generation_provider == "openai":
+            raw_json = await complete_openai_json(
+                self.settings,
+                prompt,
+                _OPENAI_PROFILE_RESPONSE_FORMAT,
+                max_tokens=2400,
+                system_prompt=_load_profile_extraction_system_prompt(),
             )
-        
-        # Call Mistral with JSON schema enforcement
-        response = await self.client.agents.complete_async(
-            agent_id=self.settings.mistral_agent_id_profile_extraction,
-            messages=[{"role": "user", "content": prompt}],
-            response_format=PROFILE_EXTRACTION_RESPONSE_FORMAT,  # pyright: ignore
-        )
-        
-        raw_json = response.choices[0].message.content
+        else:
+            if not self.settings.mistral_agent_id_profile_extraction.strip():
+                raise ValueError(
+                    "MISTRAL_AGENT_ID_PROFILE_EXTRACTION is not configured. "
+                    "Set it in .env to use the preconfigured profile extraction agent."
+                )
+
+            # Call Mistral with JSON schema enforcement
+            assert self.client is not None
+            response = await self.client.agents.complete_async(
+                agent_id=self.settings.mistral_agent_id_profile_extraction,
+                messages=[{"role": "user", "content": prompt}],
+                response_format=PROFILE_EXTRACTION_RESPONSE_FORMAT,  # pyright: ignore
+            )
+
+            raw_json = response.choices[0].message.content
         if not raw_json:
-            raise ValueError("Mistral returned empty profile extraction")
+            raise ValueError("Text provider returned empty profile extraction")
         
+        interview_signals = {}
         # Parse and validate
         try:
-            extracted_data = RawExtractedProfileData.model_validate_json(raw_json)  # pyright: ignore
+            if self.settings.text_generation_provider == "openai":
+                data = json.loads(raw_json)
+                interview_signals = data.pop("signals")
+                for section in data.values():
+                    if isinstance(section, dict):
+                        for key in [key for key, value in section.items() if value is None]:
+                            del section[key]
+                extracted_data = RawExtractedProfileData.model_validate(data)
+            else:
+                extracted_data = RawExtractedProfileData.model_validate_json(raw_json)  # pyright: ignore
         except Exception as exc:
             raise ValueError(
                 f"Profile extraction schema validation failed: {exc}\n"
@@ -255,6 +315,7 @@ class ProfileExtractorEngine:
             profile_completeness=completeness,
             extracted_fields=extracted_fields,
             is_ready_for_current_self_gen=is_ready,
+            interview_signals=interview_signals,
         )
 
     def _build_extraction_prompt(self, ctx: ExtractionContext) -> str:
