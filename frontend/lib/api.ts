@@ -1,7 +1,12 @@
 import type { SelfCard, UserProfile } from "./types";
+import { isRecruiterLocation, recruiterAudio, RECRUITER_API } from "./recruiter";
 
 const API_BASE =
   (process.env.NEXT_PUBLIC_API_BASE_URL?.trim() || "/api").replace(/\/+$/, "");
+
+function apiBase(): string {
+  return typeof window !== "undefined" && isRecruiterLocation(window.location.hash) ? RECRUITER_API : API_BASE;
+}
 
 type Dict = Record<string, unknown>;
 
@@ -68,8 +73,8 @@ async function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
+async function apiFetch<T>(path: string, init?: RequestInit, base = apiBase()): Promise<T> {
+  const response = await fetch(`${base}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
@@ -107,6 +112,17 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   return data as T;
+}
+
+export function getRecruiterSession(): Promise<{ sessionId: string }> {
+  return apiFetch("/access", undefined, RECRUITER_API);
+}
+
+export function redeemRecruiterInvite(code: string): Promise<{ sessionId: string }> {
+  return apiFetch("/access", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  }, RECRUITER_API);
 }
 
 function normalizeVisualStyle(raw: unknown): SelfCard["visualStyle"] {
@@ -274,8 +290,9 @@ export async function transcribeInterviewAudio(params: {
   audioBlob: Blob;
   languageCode?: string;
 }): Promise<InterviewTranscribeResponse> {
-  const mimeType = params.audioBlob.type || "audio/webm";
-  const audioBase64 = await blobToBase64(params.audioBlob);
+  const blob = apiBase() === RECRUITER_API ? await recruiterAudio(params.audioBlob) : params.audioBlob;
+  const mimeType = blob.type || "audio/webm";
+  const audioBase64 = await blobToBase64(blob);
 
   const raw = await apiFetch<Dict>("/interview/transcribe", {
     method: "POST",
@@ -298,7 +315,7 @@ export async function synthesizeInterviewAudio(params: {
   text: string;
   voiceId?: string;
 }): Promise<Blob> {
-  const response = await fetch(`${API_BASE}/interview/tts`, {
+  const response = await fetch(`${apiBase()}/interview/tts`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -334,8 +351,9 @@ export async function transcribeConversationAudio(params: {
   audioBlob: Blob;
   languageCode?: string;
 }): Promise<ConversationTranscribeResponse> {
-  const mimeType = params.audioBlob.type || "audio/webm";
-  const audioBase64 = await blobToBase64(params.audioBlob);
+  const blob = apiBase() === RECRUITER_API ? await recruiterAudio(params.audioBlob) : params.audioBlob;
+  const mimeType = blob.type || "audio/webm";
+  const audioBase64 = await blobToBase64(blob);
 
   const raw = await apiFetch<Dict>("/conversation/transcribe", {
     method: "POST",
@@ -362,7 +380,7 @@ export async function synthesizeConversationAudio(params: {
   voiceId?: string;
   voiceGender?: "male" | "female";
 }): Promise<Blob> {
-  const response = await fetch(`${API_BASE}/conversation/tts`, {
+  const response = await fetch(`${apiBase()}/conversation/tts`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({

@@ -14,6 +14,10 @@ const nextConfig = {
   async rewrites() {
     return [
       {
+        source: "/recruiter-api/:path*",
+        destination: `${backendApiUrl}/_recruiter/:path*`,
+      },
+      {
         source: "/api/:path*",
         destination: `${backendApiUrl}/:path*`,
       },

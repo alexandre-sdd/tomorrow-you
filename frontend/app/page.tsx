@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import {
   branchConversation,
@@ -23,6 +23,8 @@ import { ConversationScreen } from "@/screens/ConversationScreen";
 import { InterviewScreen } from "@/screens/InterviewScreen";
 import { LandingScreen } from "@/screens/LandingScreen";
 import { PublicDemoScreen } from "@/screens/PublicDemoScreen";
+import { RecruiterInviteScreen } from "@/screens/RecruiterInviteScreen";
+import { isRecruiterLocation } from "@/lib/recruiter";
 import { ProfileRevealScreen } from "@/screens/ProfileRevealScreen";
 import { SelfSelectionScreen } from "@/screens/SelfSelectionScreen";
 
@@ -51,13 +53,24 @@ function mergeSelves(existing: SelfCard[], additions: SelfCard[]): SelfCard[] {
 }
 
 export default function HomePage() {
-  const [isPublicDemo, setIsPublicDemo] = useState(false);
+  const [entryHash, setEntryHash] = useState("");
+  const [recruiterSession, setRecruiterSession] = useState("");
+  const isRecruiter = isRecruiterLocation(entryHash);
 
   useEffect(() => {
-    const syncDemo = () => setIsPublicDemo(window.location.hash === "#demo");
-    syncDemo();
-    window.addEventListener("hashchange", syncDemo);
-    return () => window.removeEventListener("hashchange", syncDemo);
+    const syncEntry = () => {
+      const hash = window.location.hash;
+      setEntryHash(hash);
+    };
+    syncEntry();
+    window.addEventListener("hashchange", syncEntry);
+    return () => window.removeEventListener("hashchange", syncEntry);
+  }, []);
+
+  const acceptRecruiterSession = useCallback((id: string) => {
+    window.history.replaceState(window.history.state, "", "#invite");
+    setEntryHash("#invite");
+    setRecruiterSession(id);
   }, []);
 
   const [step, setStep] = useState<Step>("landing");
@@ -777,7 +790,20 @@ export default function HomePage() {
     }
   };
 
-  if (isPublicDemo) {
+  if (isRecruiter && !recruiterSession) {
+    return (
+      <AppShell>
+        <div className="topbar"><p className="brand">Tomorrow You</p></div>
+        <RecruiterInviteScreen
+          key={entryHash}
+          initialCode={entryHash.startsWith("#invite=") ? entryHash.slice(8) : ""}
+          onSession={acceptRecruiterSession}
+        />
+      </AppShell>
+    );
+  }
+
+  if (entryHash === "#demo") {
     return (
       <AppShell>
         <div className="topbar"><p className="brand">Tomorrow You</p></div>
@@ -805,7 +831,7 @@ export default function HomePage() {
       ) : null}
 
       {step === "landing" ? (
-        <LandingScreen isLoading={isStarting} onBegin={handleStart} />
+        <LandingScreen isLoading={isStarting} onBegin={handleStart} recruiterSession={isRecruiter ? recruiterSession : undefined} />
       ) : null}
 
       {step === "interview" ? (
@@ -835,6 +861,7 @@ export default function HomePage() {
           sessionId={sessionId}
           profile={userProfile}
           currentSelf={currentSelf}
+          allowPhotoUpload={!isRecruiter}
           onContinue={() => setStep("selection")}
         />
       ) : null}

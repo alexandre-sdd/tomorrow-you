@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.config.settings import get_settings
+from backend.recruiter_access import RecruiterAccess
 from backend.routers.conversation import router as conversation_router
 from backend.routers.future_self import router as future_self_router
 from backend.routers.onboarding import router as onboarding_router
@@ -27,6 +28,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.add_middleware(RecruiterAccess, storage_path=settings.storage_path)
 
 app.include_router(onboarding_router)
 app.include_router(future_self_router)

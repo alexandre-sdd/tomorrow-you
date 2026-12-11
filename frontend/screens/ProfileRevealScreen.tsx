@@ -10,6 +10,7 @@ interface ProfileRevealScreenProps {
   sessionId: string;
   profile: UserProfile;
   currentSelf: SelfCard;
+  allowPhotoUpload?: boolean;
   onContinue: () => void;
 }
 
@@ -17,6 +18,7 @@ export function ProfileRevealScreen({
   sessionId,
   profile,
   currentSelf,
+  allowPhotoUpload = true,
   onContinue,
 }: ProfileRevealScreenProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -55,7 +57,7 @@ export function ProfileRevealScreen({
         <p>{currentSelf.optimizationGoal}</p>
       </article>
 
-      {process.env.NEXT_PUBLIC_ENABLE_GENERATED_AVATARS === "true" && (
+      {allowPhotoUpload && process.env.NEXT_PUBLIC_ENABLE_GENERATED_AVATARS === "true" && (
         <div className="photo-upload-section">
           <p className="photo-upload-label">
             Add a photo of yourself — future selves will be generated with your likeness.
