@@ -30,6 +30,7 @@ export function LandingScreen({ isLoading, onBegin }: LandingScreenProps) {
         title="Meet the future versions of you"
         subtitle="An AI gets to know your values and crossroads, then helps you explore your multiverse one path at a time."
       />
+      <a className="demo-link" href="#demo">Try the guided demo</a>
       <form className="hero-form" onSubmit={submit}>
         <label>
           <span>Session ID</span>

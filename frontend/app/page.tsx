@@ -22,6 +22,7 @@ import type { SelfCard, UserProfile } from "@/lib/types";
 import { ConversationScreen } from "@/screens/ConversationScreen";
 import { InterviewScreen } from "@/screens/InterviewScreen";
 import { LandingScreen } from "@/screens/LandingScreen";
+import { PublicDemoScreen } from "@/screens/PublicDemoScreen";
 import { ProfileRevealScreen } from "@/screens/ProfileRevealScreen";
 import { SelfSelectionScreen } from "@/screens/SelfSelectionScreen";
 
@@ -50,6 +51,15 @@ function mergeSelves(existing: SelfCard[], additions: SelfCard[]): SelfCard[] {
 }
 
 export default function HomePage() {
+  const [isPublicDemo, setIsPublicDemo] = useState(false);
+
+  useEffect(() => {
+    const syncDemo = () => setIsPublicDemo(window.location.hash === "#demo");
+    syncDemo();
+    window.addEventListener("hashchange", syncDemo);
+    return () => window.removeEventListener("hashchange", syncDemo);
+  }, []);
+
   const [step, setStep] = useState<Step>("landing");
   const [sessionId, setSessionId] = useState("");
 
@@ -765,6 +775,15 @@ export default function HomePage() {
       setIsBranching(false);
     }
   };
+
+  if (isPublicDemo) {
+    return (
+      <AppShell>
+        <div className="topbar"><p className="brand">Tomorrow You</p></div>
+        <PublicDemoScreen />
+      </AppShell>
+    );
+  }
 
   return (
     <AppShell>

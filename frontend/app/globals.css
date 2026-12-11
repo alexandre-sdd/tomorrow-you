@@ -1044,3 +1044,70 @@ button:disabled {
     width: 12px;
   }
 }
+
+.demo-link {
+  display: inline-block;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  padding: 13px 22px;
+  color: white;
+  background: var(--dark);
+  text-decoration: none;
+}
+
+.public-demo {
+  width: min(100%, 900px);
+  margin: 28px auto;
+}
+
+.demo-panel {
+  padding: clamp(18px, 4vw, 36px);
+  line-height: 1.55;
+}
+
+.demo-panel > :first-child,
+.demo-option h3 {
+  margin-top: 0;
+}
+
+.demo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.demo-options {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px;
+  padding: 0;
+}
+
+.demo-option {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+}
+
+.demo-option p {
+  margin-top: 0;
+}
+
+.demo-option button {
+  align-self: start;
+  margin-top: auto;
+}
+
+.demo-reply {
+  border-left: 3px solid var(--line-strong);
+  padding-left: 14px;
+}
+
+.demo-actions button[aria-pressed="true"] {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
