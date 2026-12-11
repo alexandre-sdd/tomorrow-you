@@ -7,6 +7,10 @@ const backendApiUrl = (
 
 const nextConfig = {
   reactStrictMode: true,
+  experimental: {
+    // Branching can wait for transcript analysis before generating future selves.
+    proxyTimeout: 135_000,
+  },
   async rewrites() {
     return [
       {

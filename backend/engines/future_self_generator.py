@@ -317,6 +317,7 @@ class FutureSelfGenerator:
                 user_message,
                 response_format,
                 max_tokens=3600,
+                timeout_seconds=90.0,
                 persona=True,
                 system_prompt=_load_future_self_system_prompt(),
             )

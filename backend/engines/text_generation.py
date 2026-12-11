@@ -82,12 +82,14 @@ async def complete_openai_json(
     response_format: dict[str, Any],
     *,
     max_tokens: int,
+    timeout_seconds: float = MistralChatConfig.timeout_seconds,
     persona: bool = False,
     system_prompt: str = "",
 ) -> str:
     strict_format = deepcopy(response_format)
     _make_openai_strict(strict_format["json_schema"]["schema"])
-    client = OpenAIChatClient(settings, MistralChatConfig(max_tokens=max_tokens), persona=persona)
+    config = MistralChatConfig(max_tokens=max_tokens, timeout_seconds=timeout_seconds)
+    client = OpenAIChatClient(settings, config, persona=persona)
     messages: list[ChatMessage] = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
