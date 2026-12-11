@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim AS frontend
+FROM public.ecr.aws/docker/library/node:22-bookworm-slim AS frontend
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm ci
@@ -7,7 +7,7 @@ ENV NEXT_TELEMETRY_DISABLED=1 \
     BACKEND_API_URL=http://127.0.0.1:8000
 RUN npm run build && npm prune --omit=dev
 
-FROM python:3.13-slim-bookworm
+FROM public.ecr.aws/docker/library/python:3.13-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
