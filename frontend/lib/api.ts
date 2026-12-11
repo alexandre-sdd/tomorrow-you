@@ -77,18 +77,36 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
 
-  const text = await response.text();
-  const json = text ? JSON.parse(text) : {};
-
-  if (!response.ok) {
-    const detail =
-      (json as Dict).detail && typeof (json as Dict).detail === "string"
-        ? ((json as Dict).detail as string)
-        : text || `Request failed: ${response.status}`;
-    throw new Error(detail);
+  const text = (await response.text()).trim();
+  const contentType = response.headers.get("content-type")?.toLowerCase();
+  if (text.startsWith("<") || contentType?.startsWith("text/html")) {
+    if (response.status === 403) {
+      throw new Error("Starting or using a session requires private demo access.");
+    }
+    throw new Error(`The demo API returned a web page (HTTP ${response.status}).`);
   }
 
-  return json as T;
+  let data: unknown = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (response.ok) {
+        throw new Error("The demo API returned an invalid response.");
+      }
+    }
+  }
+
+  if (!response.ok) {
+    const detail = asObject(data).detail;
+    throw new Error(
+      typeof detail === "string" && detail.trim()
+        ? detail
+        : text || `Request failed: ${response.status}`,
+    );
+  }
+
+  return data as T;
 }
 
 function normalizeVisualStyle(raw: unknown): SelfCard["visualStyle"] {
