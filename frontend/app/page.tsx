@@ -7,6 +7,7 @@ import {
   completeInterview,
   getInterviewStatus,
   getPipelineStatus,
+  openPublicDemo,
   replyConversation,
   replyInterview,
   startExploration,
@@ -56,6 +57,7 @@ export default function HomePage() {
   const [entryHash, setEntryHash] = useState("");
   const [recruiterSession, setRecruiterSession] = useState("");
   const isRecruiter = isRecruiterLocation(entryHash);
+  const isPrivate = entryHash === "#private";
 
   useEffect(() => {
     const syncEntry = () => {
@@ -291,7 +293,7 @@ export default function HomePage() {
     setLastConversationReplyText("");
   }, [activeSelfId]);
 
-  const handleStart = async (params: { sessionId: string; userName: string }) => {
+  const handleStart = async (params: { sessionId?: string; userName: string }) => {
     setError("");
     setInfo("");
     setIsStarting(true);
@@ -302,7 +304,8 @@ export default function HomePage() {
     setLastAssistantReplyText("");
 
     try {
-      const started = await startInterview(params.sessionId, params.userName);
+      const startSessionId = params.sessionId ?? (await openPublicDemo()).sessionId;
+      const started = await startInterview(startSessionId, params.userName);
       setSessionId(started.sessionId);
       setInterviewMessages([createMessage("assistant", started.agentMessage)]);
       setProfileCompleteness(started.profileCompleteness);
@@ -831,7 +834,12 @@ export default function HomePage() {
       ) : null}
 
       {step === "landing" ? (
-        <LandingScreen isLoading={isStarting} onBegin={handleStart} recruiterSession={isRecruiter ? recruiterSession : undefined} />
+        <LandingScreen
+          isLoading={isStarting}
+          isPrivate={isPrivate}
+          onBegin={handleStart}
+          recruiterSession={isRecruiter ? recruiterSession : undefined}
+        />
       ) : null}
 
       {step === "interview" ? (
@@ -861,7 +869,7 @@ export default function HomePage() {
           sessionId={sessionId}
           profile={userProfile}
           currentSelf={currentSelf}
-          allowPhotoUpload={!isRecruiter}
+          allowPhotoUpload={isPrivate}
           onContinue={() => setStep("selection")}
         />
       ) : null}

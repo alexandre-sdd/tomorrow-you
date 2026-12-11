@@ -74,6 +74,23 @@ class RecruiterAccessTest(unittest.TestCase):
         self.assertEqual(browser.post(base + "/interview/reply-stream", json={"sessionId": session}).status_code, 404)
         self.assertEqual(browser.post(base + f"/pipeline/upload-photo/{session}", json={}).status_code, 404)
 
+    def test_public_sessions_need_no_code_and_use_a_separate_daily_cap(self):
+        route = "/recruiter-api/access"
+        self.assertEqual(self.browser().post(route, json={}).status_code, 403)
+        public = self.browser(PUBLIC_DEMO_DAILY_SESSIONS="1")
+        first = public.post(route, json={})
+        self.assertEqual(first.status_code, 200)
+        session = first.json()["sessionId"]
+        self.assertEqual(public.post(route, json={}).json()["sessionId"], session)
+        restarted = self.browser(PUBLIC_DEMO_DAILY_SESSIONS="1")
+        self.assertEqual(restarted.post(route, json={}).status_code, 429)
+        self.assertNotEqual(session, self.redeem(restarted))
+        response = public.post("/recruiter-api/interview/start", json={
+            "sessionId": session,
+            "userName": "Guest",
+        })
+        self.assertEqual(response.status_code, 200)
+
     def test_budget_survives_restarts_and_counts_attempts(self):
         browser = self.browser()
         session = self.redeem(browser)

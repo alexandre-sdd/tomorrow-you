@@ -1,11 +1,11 @@
 import type { SelfCard, UserProfile } from "./types";
-import { isRecruiterLocation, recruiterAudio, RECRUITER_API } from "./recruiter";
+import { recruiterAudio, RECRUITER_API } from "./recruiter";
 
 const API_BASE =
   (process.env.NEXT_PUBLIC_API_BASE_URL?.trim() || "/api").replace(/\/+$/, "");
 
 function apiBase(): string {
-  return typeof window !== "undefined" && isRecruiterLocation(window.location.hash) ? RECRUITER_API : API_BASE;
+  return typeof window !== "undefined" && window.location.hash !== "#private" ? RECRUITER_API : API_BASE;
 }
 
 type Dict = Record<string, unknown>;
@@ -116,6 +116,10 @@ async function apiFetch<T>(path: string, init?: RequestInit, base = apiBase()): 
 
 export function getRecruiterSession(): Promise<{ sessionId: string }> {
   return apiFetch("/access", undefined, RECRUITER_API);
+}
+
+export function openPublicDemo(): Promise<{ sessionId: string }> {
+  return apiFetch("/access", { method: "POST", body: "{}" }, RECRUITER_API);
 }
 
 export function redeemRecruiterInvite(code: string): Promise<{ sessionId: string }> {

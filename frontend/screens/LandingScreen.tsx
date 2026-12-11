@@ -5,21 +5,22 @@ import { ScreenHeader } from "@/components/ScreenHeader";
 
 interface LandingScreenProps {
   isLoading: boolean;
+  isPrivate: boolean;
   recruiterSession?: string;
-  onBegin: (params: { sessionId: string; userName: string }) => Promise<void>;
+  onBegin: (params: { sessionId?: string; userName: string }) => Promise<void>;
 }
 
 function defaultSessionId(): string {
   return `web_${Date.now()}`;
 }
 
-export function LandingScreen({ isLoading, recruiterSession, onBegin }: LandingScreenProps) {
+export function LandingScreen({ isLoading, isPrivate, recruiterSession, onBegin }: LandingScreenProps) {
   const [sessionId, setSessionId] = useState(defaultSessionId());
-  const [userName, setUserName] = useState(recruiterSession ? "Guest" : "User");
+  const [userName, setUserName] = useState(isPrivate ? "User" : "");
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    await onBegin({ sessionId: recruiterSession ?? sessionId.trim(), userName: userName.trim() || "User" });
+    await onBegin({ sessionId: isPrivate ? sessionId.trim() : recruiterSession, userName: userName.trim() || "Guest" });
   };
 
   return (
@@ -31,11 +32,8 @@ export function LandingScreen({ isLoading, recruiterSession, onBegin }: LandingS
         title="Meet the future versions of you"
         subtitle="An AI gets to know your values and crossroads, then helps you explore your multiverse one path at a time."
       />
-      {recruiterSession
-        ? <p className="status-hint">This invite includes one interview and one decision branch. Voice input captures the first 30 seconds per recording. You can use a fictional name and situation.</p>
-        : <a href="#invite">Have a recruiter invite?</a>}
       <form className="hero-form" onSubmit={submit}>
-        {!recruiterSession && <label>
+        {isPrivate && <label>
           <span>Session ID</span>
           <input
             value={sessionId}
@@ -48,13 +46,14 @@ export function LandingScreen({ isLoading, recruiterSession, onBegin }: LandingS
           <span>Name</span>
           <input
             value={userName}
-            maxLength={recruiterSession ? 60 : undefined}
+            placeholder="What should we call you?"
+            maxLength={isPrivate ? undefined : 60}
             onChange={(event) => setUserName(event.target.value)}
             disabled={isLoading}
             required
           />
         </label>
-        <button type="submit" disabled={isLoading || !sessionId.trim()}>
+        <button type="submit" disabled={isLoading || (isPrivate && !sessionId.trim())}>
           {isLoading ? "Starting..." : "Begin your journey"}
         </button>
       </form>
