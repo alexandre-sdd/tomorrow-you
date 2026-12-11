@@ -20,7 +20,6 @@ import {
 } from "@/lib/api";
 import type { SelfCard, UserProfile } from "@/lib/types";
 import { ConversationScreen } from "@/screens/ConversationScreen";
-import { FutureSelfSampleScreen } from "@/screens/FutureSelfSampleScreen";
 import { InterviewScreen } from "@/screens/InterviewScreen";
 import { LandingScreen } from "@/screens/LandingScreen";
 import { PublicDemoScreen } from "@/screens/PublicDemoScreen";
@@ -52,13 +51,13 @@ function mergeSelves(existing: SelfCard[], additions: SelfCard[]): SelfCard[] {
 }
 
 export default function HomePage() {
-  const [publicScreen, setPublicScreen] = useState("");
+  const [isPublicDemo, setIsPublicDemo] = useState(false);
 
   useEffect(() => {
-    const syncPublicScreen = () => setPublicScreen(window.location.hash);
-    syncPublicScreen();
-    window.addEventListener("hashchange", syncPublicScreen);
-    return () => window.removeEventListener("hashchange", syncPublicScreen);
+    const syncDemo = () => setIsPublicDemo(window.location.hash === "#demo");
+    syncDemo();
+    window.addEventListener("hashchange", syncDemo);
+    return () => window.removeEventListener("hashchange", syncDemo);
   }, []);
 
   const [step, setStep] = useState<Step>("landing");
@@ -777,11 +776,11 @@ export default function HomePage() {
     }
   };
 
-  if (publicScreen === "#talk" || publicScreen === "#demo") {
+  if (isPublicDemo) {
     return (
       <AppShell>
         <div className="topbar"><p className="brand">Tomorrow You</p></div>
-        {publicScreen === "#talk" ? <FutureSelfSampleScreen /> : <PublicDemoScreen />}
+        <PublicDemoScreen />
       </AppShell>
     );
   }

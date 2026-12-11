@@ -27,36 +27,33 @@ export function LandingScreen({ isLoading, onBegin }: LandingScreenProps) {
         ✧
       </div>
       <ScreenHeader
-        title="Talk to your future self"
-        subtitle="Ask a possible future you how a decision turned out, the way you’d ask a friend."
+        title="Meet the future versions of you"
+        subtitle="An AI gets to know your values and crossroads, then helps you explore your multiverse one path at a time."
       />
-      <a className="demo-link" href="#talk">Talk to future you</a>
-      <details className="private-session">
-        <summary>Open a private session</summary>
-        <form className="hero-form" onSubmit={submit}>
-          <label>
-            <span>Session ID</span>
-            <input
-              value={sessionId}
-              onChange={(event) => setSessionId(event.target.value)}
-              disabled={isLoading}
-              required
-            />
-          </label>
-          <label>
-            <span>Name</span>
-            <input
-              value={userName}
-              onChange={(event) => setUserName(event.target.value)}
-              disabled={isLoading}
-              required
-            />
-          </label>
-          <button type="submit" disabled={isLoading || !sessionId.trim()}>
-            {isLoading ? "Starting..." : "Begin your journey"}
-          </button>
-        </form>
-      </details>
+      <a className="demo-link" href="#demo">Try the guided demo</a>
+      <form className="hero-form" onSubmit={submit}>
+        <label>
+          <span>Session ID</span>
+          <input
+            value={sessionId}
+            onChange={(event) => setSessionId(event.target.value)}
+            disabled={isLoading}
+            required
+          />
+        </label>
+        <label>
+          <span>Name</span>
+          <input
+            value={userName}
+            onChange={(event) => setUserName(event.target.value)}
+            disabled={isLoading}
+            required
+          />
+        </label>
+        <button type="submit" disabled={isLoading || !sessionId.trim()}>
+          {isLoading ? "Starting..." : "Begin your journey"}
+        </button>
+      </form>
     </section>
   );
 }
