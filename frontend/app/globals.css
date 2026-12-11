@@ -1111,3 +1111,84 @@ button:disabled {
   outline: 2px solid var(--text);
   outline-offset: 2px;
 }
+
+.private-session {
+  margin: 22px auto 0;
+  max-width: 440px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.private-session summary {
+  cursor: pointer;
+}
+
+.future-sample {
+  width: min(100%, 710px);
+}
+
+.future-sample .screen-header {
+  margin-bottom: 0;
+}
+
+.future-sample .subtitle {
+  font-family: inherit;
+  font-size: clamp(17px, 2.4vw, 22px);
+}
+
+.sample-transcript {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 14px;
+}
+
+.sample-message {
+  justify-self: start;
+  max-width: min(100%, 52ch);
+  padding: 14px 17px;
+  border-radius: 4px 18px 18px;
+  background: var(--surface-2);
+}
+
+.sample-message p {
+  margin: 0;
+}
+
+.sample-message .sample-speaker {
+  font-weight: 700;
+  font-size: 13px;
+  margin-bottom: 3px;
+}
+
+.sample-user {
+  justify-self: end;
+  border-radius: 18px 4px 18px 18px;
+  background: var(--dark);
+  color: white;
+}
+
+.sample-play {
+  margin-top: 10px;
+  padding: 6px 11px;
+  font-size: 13px;
+}
+
+.sample-choices {
+  margin-top: 18px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.sample-choices button {
+  text-align: left;
+}
+
+.sample-choices a,
+.sample-home {
+  color: inherit;
+  text-underline-offset: 0.2em;
+}
