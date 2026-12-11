@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from pydantic.alias_generators import to_camel
 
 
 # ---------------------------------------------------------------------------
 # Shared config helper
 # ---------------------------------------------------------------------------
+
+BranchDecision = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
 
 def _camel_config() -> ConfigDict:
     return ConfigDict(alias_generator=to_camel, populate_by_name=True)
@@ -49,6 +52,8 @@ class SelfCard(BaseModel):
     visual_style: VisualStyle
     voice_id: str = "VOICE_ASSIGN_BY_MOOD"
     
+    branch_decision: BranchDecision | None = None
+
     # Tree navigation fields for multi-level branching
     parent_self_id: str | None = Field(
         default=None,
@@ -156,6 +161,7 @@ class GenerateFutureSelvesRequest(BaseModel):
         default=None,
         description="Generate secondary futures from this parent (None = root level)"
     )
+    branch_decision: BranchDecision | None = None
     time_horizon: str | None = Field(
         default=None,
         description="Override the default time horizon (e.g. '5 years', '2-3 years')"

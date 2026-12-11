@@ -37,6 +37,9 @@ class PromptComposer:
         core_belief = self._safe_text(self_card.get("coreBelief"), "none")
         trade_off = self._safe_text(self_card.get("tradeOff"), "none")
 
+        decision = self._safe_text(self_card.get("branchDecision"), "")
+        decision_context = f"- Decision that led to this future: {decision}\n" if decision else ""
+
         facts_block = self._format_memory_facts(context.memory_facts)
         notes_block = self._format_notes(context.memory_notes)
 
@@ -48,7 +51,8 @@ class PromptComposer:
             f"- Tone of voice: {tone_of_voice}\n"
             f"- Worldview: {worldview}\n"
             f"- Core belief: {core_belief}\n"
-            f"- Trade-off paid: {trade_off}\n\n"
+            f"- Trade-off paid: {trade_off}\n"
+            f"{decision_context}\n"
             "User profile context:\n"
             f"{context.profile_summary}\n\n"
             "Memory facts from root to current branch:\n"

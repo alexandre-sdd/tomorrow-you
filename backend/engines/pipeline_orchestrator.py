@@ -327,6 +327,7 @@ class PipelineOrchestrator:
         session_id: str,
         parent_self_id: str,
         num_futures: int = 3,
+        branch_decision: str | None = None,
     ) -> list[SelfCard]:
         """
         Generate deeper future selves from conversation context.
@@ -371,6 +372,7 @@ class PipelineOrchestrator:
                     session_id=session_id,
                     count=max(2, min(3, num_futures)),
                     parent_self_id=parent_self_id,
+                    branch_decision=branch_decision,
                 ),
                 settings=get_settings(),
             )

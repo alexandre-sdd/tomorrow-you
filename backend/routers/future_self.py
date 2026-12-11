@@ -301,6 +301,7 @@ async def generate_future_selves(
             current_self=current_self,
             count=request.count,
             parent_self=parent_self,
+            branch_decision=request.branch_decision,
             ancestor_summary=ancestor_summary,
             conversation_excerpts=conversation_excerpts,
             sibling_names=collect_sibling_names(session_data, parent_key),
@@ -311,6 +312,11 @@ async def generate_future_selves(
     # 5. Generate
     try:
         future_selves = await _get_generator().generate(ctx)
+        if ctx.branch_decision:
+            future_selves = [
+                card.model_copy(update={"branch_decision": ctx.branch_decision})
+                for card in future_selves
+            ]
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 

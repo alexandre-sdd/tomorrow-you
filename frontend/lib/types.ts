@@ -54,6 +54,8 @@ export interface SelfCard {
   visualStyle: VisualStyle;
   voiceId: string;
 
+  branchDecision?: string;
+
   // Tree navigation fields for multi-level branching
   parentSelfId: string | null;
   /** Branch depth: 0=current self, 1=initial choice, 2+=deeper exploration (no upper limit) */

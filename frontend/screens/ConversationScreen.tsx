@@ -24,7 +24,7 @@ interface ConversationScreenProps {
   canReplayLastAudio: boolean;
   onChangeSelf: (selfId: string) => void;
   onSendMessage: (message: string) => Promise<void>;
-  onBranch: (numFutures: number) => Promise<void>;
+  onBranch: (numFutures: number, decision: string) => Promise<void>;
   onStartRecording: () => Promise<void>;
   onStopRecording: () => Promise<void>;
   onReplayLastAudio: () => Promise<void>;
@@ -51,6 +51,7 @@ export function ConversationScreen({
   onReplayLastAudio,
   onBackToSelection,
 }: ConversationScreenProps) {
+  const [decisionsBySelf, setDecisionsBySelf] = useState<Record<string, string>>({});
   const [branchCount, setBranchCount] = useState(3);
   const [isTreeOpen, setIsTreeOpen] = useState(false);
 
@@ -129,6 +130,9 @@ export function ConversationScreen({
   const horizonLabel = activeSelf ? getTimeHorizonLabel(activeSelf.depthLevel) : "Present";
   const activeChildrenLabel = `${activeChildren.length} child${activeChildren.length === 1 ? "" : "ren"}`;
   const isVoiceBusy = isTranscribing || isSynthesizing;
+  const branchDecision = decisionsBySelf[activeSelfId] ?? "";
+  const hasReply = messages.some(({ role }) => role === "assistant");
+  const canBranch = hasReply && Boolean(branchDecision.trim());
   const inputDisabled = isSendingMessage || isBranching || isVoiceBusy || isRecording;
   const recordButtonLabel = isRecording ? "■" : "🎙";
   const recordButtonTitle = isRecording ? "Release to stop" : "Hold to talk";
@@ -218,9 +222,34 @@ export function ConversationScreen({
           subtitle={`${activeSelf.toneOfVoice} · ${horizonLabel}`}
         />
 
-        <div className="surface-card status-card branch-row">
+        <form
+          className="surface-card status-card branch-row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (canBranch && !inputDisabled) {
+              void onBranch(branchCount, branchDecision.trim());
+            }
+          }}
+        >
+          <label className="branch-decision">
+            Which decision do you want to explore?
+            <input
+              value={branchDecision}
+              placeholder="I take the job but stay in my city"
+              maxLength={500}
+              required
+              disabled={isBranching}
+              onChange={(event) => {
+                const decision = event.target.value;
+                setDecisionsBySelf((previous) => ({ ...previous, [activeSelfId]: decision }));
+              }}
+            />
+          </label>
+          {!hasReply && (
+            <p className="status-hint branch-decision">Talk to this future self before branching.</p>
+          )}
           <label>
-            Branch count
+            Number of outcomes
             <select
               value={branchCount}
               onChange={(event) => setBranchCount(Number(event.target.value))}
@@ -228,16 +257,10 @@ export function ConversationScreen({
             >
               <option value={2}>2</option>
               <option value={3}>3</option>
-              <option value={4}>4</option>
-              <option value={5}>5</option>
             </select>
           </label>
-          <button
-            type="button"
-            onClick={() => onBranch(branchCount)}
-            disabled={isBranching || isSendingMessage}
-          >
-            {isBranching ? "Branching..." : "Branch from this conversation"}
+          <button type="submit" disabled={!canBranch || inputDisabled}>
+            {isBranching ? "Branching..." : "Branch from this decision"}
           </button>
           <button
             type="button"
@@ -248,7 +271,7 @@ export function ConversationScreen({
             Play last reply
           </button>
           <p className="voice-status">{voiceStatus}</p>
-        </div>
+        </form>
 
         <ChatPanel
           messages={messages}

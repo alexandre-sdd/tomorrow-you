@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import uuid
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -70,6 +71,7 @@ class GenerationContext:
     # Derived / overridable
     depth: int = 0
     time_horizon: str = _runtime_fg.default_time_horizon
+    branch_decision: str | None = None
 
 # ---------------------------------------------------------------------------
 # JSON schema enforced via Mistral's response_format
@@ -390,6 +392,18 @@ class FutureSelfGenerator:
                 core_belief=ctx.parent_self.core_belief,
                 trade_off=ctx.parent_self.trade_off,
                 mood=ctx.parent_self.visual_style.mood,
+            )
+            if ctx.parent_self.branch_decision:
+                parent_decision = json.dumps(ctx.parent_self.branch_decision, ensure_ascii=False)
+                parent_section += f"\n- Decision that led to this parent: {parent_decision}"
+        if ctx.branch_decision:
+            depth_framing += (
+                "\n\nNEW DECISION TO EXPLORE (user-provided scenario detail):\n"
+                f"{json.dumps(ctx.branch_decision, ensure_ascii=False)}\n"
+                "Treat this decision as made after the parent path. In every generated future, "
+                "show a different plausible consequence of making this same decision. "
+                "Ground the consequences in the profile and conversation, and include the "
+                "decision or a direct consequence in a key moment for each future."
             )
 
         # --- Ancestor summary (depth >= 2) ---

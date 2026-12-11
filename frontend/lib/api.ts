@@ -140,6 +140,7 @@ export function normalizeSelfCard(raw: unknown): SelfCard {
     avatarUrl: normalizeAssetUrl(avatarUrlRaw),
     visualStyle: normalizeVisualStyle(obj.visualStyle ?? obj.visual_style),
     voiceId: getStr(obj, "voiceId", "voice_id"),
+    branchDecision: getStr(obj, "branchDecision", "branch_decision") || undefined,
     parentSelfId: (obj.parentSelfId as string | null | undefined) ?? (obj.parent_self_id as string | null | undefined) ?? null,
     depthLevel: getNum(obj, "depthLevel", "depth_level") || 0,
     childrenIds: (getArr(obj, "childrenIds", "children_ids") as string[]) || [],
@@ -517,12 +518,14 @@ export async function branchConversation(params: {
   sessionId: string;
   parentSelfId: string;
   numFutures: number;
+  branchDecision: string;
 }): Promise<BranchConversationResponse> {
   const raw = await apiFetch<Dict>("/pipeline/branch-conversation", {
     method: "POST",
     body: JSON.stringify({
       sessionId: params.sessionId,
       parentSelfId: params.parentSelfId,
+      branchDecision: params.branchDecision,
       numFutures: params.numFutures,
     }),
   });

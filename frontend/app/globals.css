@@ -930,6 +930,10 @@ button:disabled {
   align-items: end;
 }
 
+.branch-decision {
+  grid-column: 1 / -1;
+}
+
 .branch-row label {
   display: grid;
   gap: 6px;

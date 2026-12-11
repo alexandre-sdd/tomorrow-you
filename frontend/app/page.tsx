@@ -737,7 +737,7 @@ export default function HomePage() {
     }
   };
 
-  const handleBranch = async (numFutures: number) => {
+  const handleBranch = async (numFutures: number, branchDecision: string) => {
     if (!sessionId || !activeSelfId || !activeSelf) {
       return;
     }
@@ -751,6 +751,7 @@ export default function HomePage() {
         sessionId,
         parentSelfId: activeSelfId,
         numFutures,
+        branchDecision,
       });
 
       setFutureSelves((prev) => mergeSelves(prev, result.childSelves));

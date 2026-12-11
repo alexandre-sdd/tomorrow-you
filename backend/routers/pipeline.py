@@ -25,7 +25,7 @@ from backend.engines.pipeline_orchestrator import (
     PipelineOrchestrator,
     PipelineOrchestratorError,
 )
-from backend.models.schemas import SelfCard, UserProfile
+from backend.models.schemas import BranchDecision, SelfCard, UserProfile
 
 router = APIRouter(prefix="/pipeline", tags=["pipeline"])
 
@@ -82,6 +82,7 @@ class BranchFromConversationRequest(BaseModel):
 
     session_id: str
     parent_self_id: str = Field(description="ID of parent self to branch from")
+    branch_decision: BranchDecision | None = None
     num_futures: int = Field(
         default=3,
         ge=2,
@@ -225,6 +226,7 @@ async def branch_conversation(
             session_id=request.session_id,
             parent_self_id=request.parent_self_id,
             num_futures=request.num_futures,
+            branch_decision=request.branch_decision,
         )
     except InvalidStateError as exc:
         raise HTTPException(

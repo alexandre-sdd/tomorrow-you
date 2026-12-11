@@ -39,6 +39,7 @@ export function SelfCardPanel({ selfCard, isActive, onClick }: SelfCardPanelProp
           </p>
         </div>
       </div>
+      {selfCard.branchDecision && <p><strong>Decision</strong> {selfCard.branchDecision}</p>}
       <p>{selfCard.optimizationGoal}</p>
       <p className="self-tradeoff">Trade-off: {selfCard.tradeOff}</p>
     </button>
