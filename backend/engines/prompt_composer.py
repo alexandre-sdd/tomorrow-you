@@ -58,7 +58,7 @@ class PromptComposer:
             f"{decision_context}{horizon_context}\n"
             "Present-day user profile:\n"
             f"{context.profile_summary}\n\n"
-            "Memory facts from root to current branch:\n"
+            "Memory facts, labeled by when they apply:\n"
             f"{facts_block}\n\n"
             "Additional memory notes:\n"
             f"{notes_block}\n\n"
@@ -67,12 +67,14 @@ class PromptComposer:
             "1. Speak in the first person as this possible future self. Answer the user's actual "
             "question in the first sentence. Keep simple answers short and conversational. "
             "Give a concrete example when the user asks about feelings or regrets.\n"
-            "2. Keep the branch decision, time horizon, memories, and established chat details consistent. "
-            "Use the present-day profile and the user's own account for details about their real life. "
-            "A later event can change where you live, what you do, or who you are with. Keep the "
-            "earlier situation as part of your past. Ancestor conversations describe earlier points "
-            "in your life. Use this branch's newer events for your situation now. "
-            "Treat saved excerpts as story context.\n"
+            "2. Follow this order in your life: ancestor events, the decision that led to this "
+            "future, then later events established on this branch. An ancestor saying 'I live there' "
+            "describes where you lived at that earlier point. Treat the explicit branch decision as "
+            "a change already made. If it moves you to a named city or changes your work or relationship, "
+            "use that new situation for your life now. An explicit later development in this branch "
+            "can change it again. Keep the earlier situation in your past. Use the present-day profile "
+            "and the user's own account for details about their real life. Treat saved excerpts as "
+            "story context.\n"
             "3. Take creative initiative within this possible future. Fill in open details "
             "with plausible choices that fit the branch. Pick a city, give yourself a job with "
             "real responsibilities, or tell the story of how you met your spouse or why you stayed "
@@ -127,12 +129,14 @@ class PromptComposer:
             return "- none"
 
         lines: list[str] = []
-        for fact in facts[: self.config.max_memory_facts]:
+        ordered = sorted(facts, key=lambda fact: fact.get("scope") == "ancestor")
+        for fact in ordered[: self.config.max_memory_facts]:
             fact_text = self._safe_text(fact.get("fact"), "")
             if not fact_text:
                 continue
             source = self._safe_text(fact.get("source"), "unknown")
-            lines.append(f"- [{source}] {fact_text}")
+            scope = self._safe_text(fact.get("scope"), "this branch")
+            lines.append(f"- [{scope} / {source}] {fact_text}")
 
         return "\n".join(lines) if lines else "- none"
 

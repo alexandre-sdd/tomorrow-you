@@ -398,10 +398,11 @@ class FutureSelfGenerator:
             depth_framing += (
                 "\n\nNEW DECISION TO EXPLORE (user-provided scenario detail):\n"
                 f"{json.dumps(ctx.branch_decision, ensure_ascii=False)}\n"
-                "Treat this decision as made after the parent path. In every generated future, "
-                "show a different plausible consequence of making this same decision. "
-                "Ground the consequences in the profile and conversation, and include the "
-                "decision or a direct consequence in a key moment for each future."
+                "The parent history happened before this choice. The user has made this decision "
+                "in every generated future. A named destination, job change, or relationship change "
+                "is in effect in the life you portray. Explore different plausible consequences "
+                "while keeping the change itself fixed. Include the new situation and the preceding "
+                "situation in a key moment when both are known, in the order they happened."
             )
 
         # --- Ancestor summary (depth >= 2) ---
@@ -417,9 +418,9 @@ class FutureSelfGenerator:
         if ctx.conversation_excerpts:
             excerpts = "\n".join(f"- {e}" for e in ctx.conversation_excerpts)
             conversation_section = (
-                "CONVERSATION INSIGHTS (things revealed while talking to previously generated selves):\n"
+                "PARENT HISTORY (events before the new decision, even when quoted in present tense):\n"
                 f"{excerpts}\n"
-                "Carry established events into this future as its past. The new decision can change what happens next."
+                "Carry established events forward as this person's past and use the new decision for the new situation."
             )
 
         return _GENERATION_TEMPLATE.format(

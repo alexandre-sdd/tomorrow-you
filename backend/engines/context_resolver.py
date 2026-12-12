@@ -215,7 +215,7 @@ class ContextResolver:
                     timestamp = fact.get("extractedAt")
                     if not isinstance(timestamp, (int, float)) or timestamp >= cutoff:
                         continue
-                facts.append(fact)
+                facts.append({**fact, "scope": "ancestor" if cutoff is not None else "this branch"})
         return facts
 
     def _collect_notes(self, path_nodes: list[JsonDict]) -> list[str]:

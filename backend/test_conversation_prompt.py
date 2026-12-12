@@ -184,13 +184,15 @@ class BranchStoryApiTests(unittest.TestCase):
 
         parent_node_path = self.session / "memory" / "nodes" / "italy-node.json"
         parent_node = json.loads(parent_node_path.read_text(encoding="utf-8"))
-        parent_node["facts"] = [{
-            "fact": "I moved to Naples.", "source": "transcript_analysis", "extractedAt": time.time(),
-        }]
+        parent_node["facts"] = [
+            {"fact": "I live in Bologna.", "source": "interview"},
+            {"fact": "I moved to Naples.", "source": "transcript_analysis", "extractedAt": time.time()},
+        ]
         parent_node["notes"] = ["Transcript insight [location]: I moved to Naples."]
         parent_node_path.write_text(json.dumps(parent_node), encoding="utf-8")
         inherited = self.reply("turin", "Where do you live now?", "I live in Turin now.")
-        self.assertIn("Bologna", inherited)
+        self.assertIn("[ancestor / interview] I live in Bologna.", inherited)
+        self.assertIn("Decision that led to this future: Move to Turin", inherited)
         self.assertNotIn("Naples", inherited)
         self.assertIn("Time since the preceding point on this path: 7 years", inherited)
 
