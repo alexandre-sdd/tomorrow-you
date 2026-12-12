@@ -25,7 +25,7 @@ export async function prepareLiveInterviewCaptions(
       throw new Error("Audio streaming is unavailable.");
     }
     await Promise.race([
-      Promise.all([audio.resume(), audio.audioWorklet.addModule("/interview-pcm.js")]),
+      Promise.all([audio.resume(), audio.audioWorklet.addModule(new URL("./interview-pcm.js", import.meta.url))]),
       new Promise<never>((_, reject) => {
         setupTimer = setTimeout(() => reject(new Error("Audio setup timed out.")), AUDIO_SETUP_TIMEOUT_MS);
       }),
