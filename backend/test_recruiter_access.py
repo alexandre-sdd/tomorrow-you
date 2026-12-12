@@ -124,8 +124,8 @@ class RecruiterAccessTest(unittest.TestCase):
         self.assertEqual(browser.get(access, params={"invite": "1"}).json()["sessionId"], invite)
         self.assertEqual(browser.post(access, json={"code": self.code}).json()["sessionId"], invite)
 
-    def test_budget_survives_restarts_and_counts_attempts(self):
-        browser = self.browser()
+    def test_budget_survives_restarts_and_counts_attempts_when_enabled(self):
+        browser = self.browser(DEMO_ENFORCE_SESSION_LIMITS="true")
         session = self.redeem(browser)
         data = {"sessionId": session, "branchDecision": "I take the job and stay in town."}
         route = "/recruiter-api/pipeline/branch-conversation"
@@ -133,15 +133,49 @@ class RecruiterAccessTest(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.json()["path"], "pipeline/branch-conversation")
         self.assertEqual(result.json()["data"], data)
-        restarted = self.browser()
+        restarted = self.browser(DEMO_ENFORCE_SESSION_LIMITS="true")
         restarted.cookies.update(browser.cookies)
         self.assertEqual(restarted.post(route, json=data).status_code, 429)
+
+        uncapped = self.browser()
+        uncapped.cookies.update(browser.cookies)
+        self.assertEqual(uncapped.post(route, json=data).status_code, 200)
         expired = self.browser(RECRUITER_INVITE_EXPIRES_AT="1")
         expired.cookies.update(browser.cookies)
         self.assertEqual(expired.get("/recruiter-api/access").status_code, 403)
         unmounted = self.browser(RAILWAY_ENVIRONMENT_ID="production")
         unmounted.cookies.update(browser.cookies)
         self.assertEqual(unmounted.get("/recruiter-api/access").status_code, 403)
+
+    def test_public_sessions_can_repeat_exploration_and_interview_actions(self):
+        browser = self.browser(PUBLIC_DEMO_DAILY_SESSIONS="1")
+        access = browser.post("/recruiter-api/access", json={})
+        self.assertEqual(access.status_code, 200)
+        session = {"sessionId": access.json()["sessionId"]}
+
+        for parent in ("first-future", "earlier-future", "first-future"):
+            response = browser.post("/recruiter-api/pipeline/branch-conversation", json={
+                **session, "parentSelfId": parent, "branchDecision": f"Explore a choice from {parent}",
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["data"]["parentSelfId"], parent)
+
+        for path, extra_fields in (
+            ("/interview/start", {"userName": "Guest"}),
+            ("/interview/complete", {}),
+            ("/pipeline/start-exploration", {}),
+        ):
+            for _ in range(3):
+                response = browser.post("/recruiter-api" + path, json={**session, **extra_fields})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertNotIn("x-interview-budget", response.headers)
+
+        for index in range(12):
+            response = browser.post("/recruiter-api/interview/reply", json={
+                **session, "turnId": f"turn-{index}", "userMessage": f"Answer {index}",
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertNotIn("x-interview-budget", response.headers)
 
     def test_voice_has_no_session_quota_and_keeps_per_request_limits(self):
         browser = self.browser()
@@ -182,7 +216,7 @@ class RecruiterAccessTest(unittest.TestCase):
             "sessionId": session, "audioBase64": self.make_audio(30),
         })
         self.assertEqual(at_clip_limit.status_code, 200)
-        self.assertEqual(at_clip_limit.headers["x-interview-budget"], '{"regularReplies":8,"replies":11}')
+        self.assertNotIn("x-interview-budget", at_clip_limit.headers)
 
     def test_conversation_voice_turns_continue_past_five_replies(self):
         browser = self.browser()

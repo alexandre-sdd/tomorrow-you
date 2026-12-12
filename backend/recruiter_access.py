@@ -151,8 +151,9 @@ def _limit_error(name: str) -> HTTPException:
 
 
 class RecruiterStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, enforce_session_limits: bool = False) -> None:
         self.path = path
+        self.enforce_session_limits = enforce_session_limits
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=5)
@@ -205,8 +206,12 @@ class RecruiterStore:
             ).fetchone()[0]
             if busy_until > now:
                 raise HTTPException(409, "Wait for the previous request to finish.")
-            used = dict(db.execute("SELECT action, used FROM recruiter_usage WHERE token = ?", (token,)))
-            limits = {action: POST_LIMITS[action]} if action in POST_LIMITS else {}
+            used = {}
+            limits = {}
+            if self.enforce_session_limits:
+                used = dict(db.execute("SELECT action, used FROM recruiter_usage WHERE token = ?", (token,)))
+                if action in POST_LIMITS:
+                    limits[action] = POST_LIMITS[action]
 
             if turn_id:
                 row = db.execute(
@@ -224,7 +229,7 @@ class RecruiterStore:
                     if saved_fingerprint != fingerprint:
                         raise HTTPException(409, "This message ID already belongs to a different answer.")
                     limits = {}
-                    if not completed:
+                    if self.enforce_session_limits and not completed:
                         if attempts >= 2:
                             raise HTTPException(
                                 429, "This message has used its retry. You can still send a new answer if replies remain.",
@@ -273,7 +278,10 @@ class RecruiterAccess:
         self.has_persistent_storage = not os.getenv("RAILWAY_ENVIRONMENT_ID") or bool(
             mount and storage.is_relative_to(Path(mount).resolve())
         )
-        self.store = RecruiterStore(storage / ".recruiter-invites.sqlite3")
+        enforce_session_limits = os.getenv("DEMO_ENFORCE_SESSION_LIMITS", "").strip().lower() == "true"
+        self.store = RecruiterStore(
+            storage / ".recruiter-invites.sqlite3", enforce_session_limits=enforce_session_limits,
+        )
         configured_hash = os.getenv("RECRUITER_INVITE_SHA256", "").lower()
         self.code = configured_hash if re.fullmatch(r"[a-f0-9]{64}", configured_hash) else ""
         self.expires_at = _integer_env("RECRUITER_INVITE_EXPIRES_AT", 1, 253402300799)
@@ -296,7 +304,7 @@ class RecruiterAccess:
             if message["type"] == "http.response.start":
                 headers = [(k, v) for k, v in message["headers"] if k.lower() != b"cache-control"]
                 headers.extend([(b"cache-control", b"no-store"), (b"x-request-id", request_id.encode())])
-                if session and route.startswith("/interview/"):
+                if self.store.enforce_session_limits and session and route.startswith("/interview/"):
                     try:
                         budget = await run_in_threadpool(self.store.interview_budget, hashed_token)
                         headers.append((b"x-interview-budget", json.dumps(budget, separators=(",", ":")).encode()))

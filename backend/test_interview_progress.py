@@ -64,6 +64,7 @@ class InterviewProgressTests(unittest.TestCase):
         code = "A" * 43
         config = {
             "PUBLIC_DEMO_DAILY_SESSIONS": "5",
+            "DEMO_ENFORCE_SESSION_LIMITS": "true",
             "RECRUITER_INVITE_SHA256": hashlib.sha256(code.encode()).hexdigest(),
             "RECRUITER_INVITE_EXPIRES_AT": str(int(time.time()) + 600),
             "RECRUITER_INVITE_MAX_SESSIONS": "3",
