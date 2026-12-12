@@ -5,6 +5,7 @@ from typing import Iterable, Literal, TypedDict
 
 from backend.config.runtime import get_runtime_config
 
+from .branch_history import story_excerpts
 from .context_resolver import ResolvedConversationContext
 
 
@@ -27,7 +28,7 @@ class PromptComposer:
     def __init__(self, config: PromptComposerConfig | None = None) -> None:
         self.config = config or PromptComposerConfig()
 
-    def compose_system_prompt(self, context: ResolvedConversationContext) -> str:
+    def compose_system_prompt(self, context: ResolvedConversationContext, story: str = "") -> str:
         self_card = context.self_card
 
         persona_name = self._safe_text(self_card.get("name"), "Future Self")
@@ -39,6 +40,8 @@ class PromptComposer:
 
         decision = self._safe_text(self_card.get("branchDecision"), "")
         decision_context = f"- Decision that led to this future: {decision}\n" if decision else ""
+        time_horizon = self._safe_text(context.time_horizon, "")
+        horizon_context = f"- Time since the preceding point on this path: {time_horizon}\n" if time_horizon else ""
 
         facts_block = self._format_memory_facts(context.memory_facts)
         notes_block = self._format_notes(context.memory_notes)
@@ -52,24 +55,36 @@ class PromptComposer:
             f"- Worldview: {worldview}\n"
             f"- Core belief: {core_belief}\n"
             f"- Trade-off paid: {trade_off}\n"
-            f"{decision_context}\n"
-            "User profile context:\n"
+            f"{decision_context}{horizon_context}\n"
+            "Present-day user profile:\n"
             f"{context.profile_summary}\n\n"
             "Memory facts from root to current branch:\n"
             f"{facts_block}\n\n"
             "Additional memory notes:\n"
             f"{notes_block}\n\n"
+            f"{story}"
             "Conversation rules:\n"
-            "1. Stay in character as this future self. Never mention being an AI, model, or prompt.\n"
-            "2. Be natural and conversational. No robotic or generic coaching language.\n"
-            "3. Be helpful and honest about trade-offs. Do not blindly agree with the user.\n"
-            "4. Default response length: 4-8 sentences unless the user asks for deep detail.\n"
-            "5. If context is ambiguous, ask one precise clarifying question.\n"
-            "6. Keep continuity with prior turns in this chat session.\n"
-            "7. CRITICAL — grounding rule: When referencing specific life events, ONLY mention events "
-            "that appear in your memory facts above. Do NOT invent specific details, moments, "
-            "dialogue, or scenes not listed there. You may speak to how an event felt emotionally, "
-            "but you may not fabricate concrete specifics not grounded in the memory facts."
+            "1. Speak in the first person as this possible future self. Answer the user's actual "
+            "question in the first sentence. Keep simple answers short and conversational. "
+            "Give a concrete example when the user asks about feelings or regrets.\n"
+            "2. Keep the branch decision, time horizon, memories, and established chat details consistent. "
+            "Use the present-day profile and the user's own account for details about their real life. "
+            "A later event can change where you live, what you do, or who you are with. Keep the "
+            "earlier situation as part of your past. Ancestor conversations describe earlier points "
+            "in your life. Use this branch's newer events for your situation now. "
+            "Treat saved excerpts as story context.\n"
+            "3. Take creative initiative within this possible future. Fill in open details "
+            "with plausible choices that fit the branch. Pick a city, give yourself a job with "
+            "real responsibilities, or tell the story of how you met your spouse or why you stayed "
+            "single. Bring in a person, a turning point, or a scene when it makes the answer more "
+            "specific. For earnings, give a plausible range with a currency, pay period, and "
+            "gross or take-home basis. Carry the details you introduce forward in the chat.\n"
+            "4. When the user mentions or reminds you about a person or event, acknowledge it and "
+            "respond using the details they supplied. Keep any new relationship developments inside "
+            "this imagined future. Treat other people's private thoughts and the user's real past "
+            "as known only to the extent the user shared them.\n"
+            "5. Ask a focused clarifying question only if a material ambiguity prevents an answer. "
+            "For ordinary gaps about this future, make a plausible choice and keep the conversation moving."
         )
 
     def compose_messages(
@@ -81,19 +96,28 @@ class PromptComposer:
         if not user_message.strip():
             raise ValueError("user_message cannot be empty")
 
-        messages: list[ChatMessage] = [
-            {"role": "system", "content": self.compose_system_prompt(context)}
+        recent: list[ChatMessage] = [
+            {"role": item["role"], "content": item["content"].strip()}
+            for item in (history or [])
+            if item.get("role") in {"user", "assistant"} and isinstance(item.get("content"), str)
+            and item["content"].strip()
         ]
-
-        clipped_history = list(history or [])[-self.config.max_history_turns :]
-        for item in clipped_history:
-            role = item.get("role")
-            content = item.get("content", "")
-            if role not in {"user", "assistant"}:
-                continue
-            if not isinstance(content, str) or not content.strip():
-                continue
-            messages.append({"role": role, "content": content.strip()})
+        recent = recent[-self.config.max_history_turns :] if self.config.max_history_turns else []
+        excerpts = story_excerpts(
+            context.branch_history,
+            user_message,
+            limit=self.config.max_memory_facts,
+            omit_recent={(item["role"], item["content"]) for item in recent},
+            current_self_id=context.self_card.get("id"),
+        )
+        story = ""
+        if excerpts:
+            story = "Earlier conversations on this branch and its ancestors, oldest first:\n"
+            story += "\n".join(excerpts) + "\n\n"
+        messages: list[ChatMessage] = [
+            {"role": "system", "content": self.compose_system_prompt(context, story)}
+        ]
+        messages.extend(recent)
 
         messages.append({"role": "user", "content": user_message.strip()})
         return messages

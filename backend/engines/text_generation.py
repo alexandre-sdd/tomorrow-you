@@ -57,6 +57,8 @@ def create_text_chat_client(
 ) -> ChatCompletionsClient:
     if settings.text_generation_provider == "openai":
         return OpenAIChatClient(settings, config, persona=persona)
+    if persona and config.model in {"mistral-large-latest", "mistral-large-4", "mistral-large-4-0"}:
+        config = replace(config, reasoning_effort="low", max_tokens=max(config.max_tokens, 1024))
     return MistralChatClient(api_key=settings.mistral_api_key, config=config)
 
 

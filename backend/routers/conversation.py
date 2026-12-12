@@ -88,6 +88,8 @@ def _resolve_branch_context(
     resolver: ContextResolver,
     session_id: str,
     self_id: str,
+    *,
+    include_story: bool = True,
 ) -> tuple[str, Any]:
     try:
         branch_name = resolver.find_branch_for_self(session_id, self_id)
@@ -95,7 +97,7 @@ def _resolve_branch_context(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     try:
-        context = resolver.resolve(session_id, branch_name)
+        context = resolver.resolve(session_id, branch_name, include_story=include_story)
     except ContextResolutionError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -228,10 +230,8 @@ async def conversation_reply(
     """
     Send one message to a future self and receive a reply.
 
-    Client owns conversation history — send the full history on every call.
-    Returns the updated history (original + new user + new assistant turns).
-    Request handling stays stateless for turn assembly, while transcript
-    persistence is written as a best-effort side effect.
+    Use recent client history alongside earlier turns from the selected branch.
+    Return the client history plus the new user and assistant messages.
     """
     # 1. Resolve branch_name from self_id
     resolver = ContextResolver(storage_root=settings.storage_path)
@@ -274,8 +274,7 @@ async def conversation_reply(
             assistant_text=reply_text,
         )
     except Exception:
-        # Best-effort persistence; do not fail the request if storage write fails.
-        pass
+        logger.exception("Could not save conversation turn.")
 
     updated_history = [
         *request.history,
@@ -445,8 +444,7 @@ async def _stream_conversation_reply(
                 assistant_text=full_reply,
             )
         except Exception:
-            # Don't fail the stream if persistence fails
-            pass
+            logger.exception("Could not save streamed conversation turn.")
         
         # Send completion event
         yield f"data: {json.dumps({'type': 'done', 'data': {'branch_name': branch_name, 'full_reply': full_reply}})}\n\n"
@@ -469,6 +467,7 @@ async def conversation_transcribe(
         resolver=resolver,
         session_id=request.session_id,
         self_id=request.self_id,
+        include_story=False,
     )
 
     runtime_voice = get_runtime_config().interview_voice
@@ -526,6 +525,7 @@ async def conversation_tts(
         resolver=resolver,
         session_id=request.session_id,
         self_id=request.self_id,
+        include_story=False,
     )
     self_card = context.self_card if isinstance(context.self_card, dict) else {}
     candidate_voice_ids = _conversation_voice_candidates(

@@ -10,12 +10,10 @@ from backend.config.runtime import get_runtime_config
 from backend.config.settings import Settings, get_settings
 from backend.engines import ContextResolver
 from backend.engines.avatar_generator import AvatarGenerator
+from backend.engines.branch_history import capture_fork_cutoff
 from backend.engines.conversation_memory import analyze_and_persist_transcript_insights
 from backend.engines.context_resolver import ContextResolutionError
-from backend.engines.future_gen_context import (
-    collect_sibling_names,
-    resolve_ancestor_context,
-)
+from backend.engines.future_gen_context import resolve_ancestor_context
 from backend.engines.future_self_generator import (
     FutureSelfGenerator,
     GenerationContext,
@@ -97,6 +95,8 @@ def _create_memory_branches(
     future_selves: list[SelfCard],
     parent_node_id: str,
     parent_branch_name: str,
+    parent_history_cutoff: float | None,
+    time_horizon: str,
     now: float,
     session_data: dict,
 ) -> None:
@@ -123,7 +123,7 @@ def _create_memory_branches(
     existing_branch_names = {b["name"] for b in branches}
 
     for self_card in future_selves:
-        branch_name = hash_id(self_card.name, parent_branch_name, now)
+        branch_name = hash_id(self_card.id, parent_branch_name, now)
         if branch_name in existing_branch_names:
             continue  # idempotent
 
@@ -153,7 +153,10 @@ def _create_memory_branches(
             "notes": [f"Branch node for: {self_card.name} (parent: {parent_branch_name})"],
             "selfCard": self_card.model_dump(by_alias=True),
             "createdAt": now,
+            "timeHorizon": time_horizon,
         }
+        if parent_history_cutoff is not None:
+            node_data["parentHistoryCutoff"] = parent_history_cutoff
         (nodes_dir / f"{node_id}.json").write_text(
             json.dumps(node_data, indent=2), encoding="utf-8"
         )
@@ -228,6 +231,8 @@ async def generate_future_selves(
         )
     current_self = SelfCard.model_validate(raw_current_self)
 
+    parent_history_cutoff = None
+
     # 4. Build GenerationContext — unified for all depths
     if request.parent_self_id is None:
         # --- ROOT LEVEL ---
@@ -243,7 +248,6 @@ async def generate_future_selves(
             parent_self=None,
             depth=0,
             time_horizon=request.time_horizon or _runtime_fg.default_time_horizon,
-            sibling_names=collect_sibling_names(session_data, parent_key),
         )
     else:
         # --- ANY DEEPER LEVEL ---
@@ -287,8 +291,11 @@ async def generate_future_selves(
             pass
 
         # Resolve ancestor chain + conversation excerpts
+        parent_history_cutoff = capture_fork_cutoff(_session_dir(request.session_id, settings.storage_path))
         ancestor_summary, conversation_excerpts = resolve_ancestor_context(
-            request.session_id, request.parent_self_id, settings.storage_path
+            request.session_id, request.parent_self_id, settings.storage_path,
+            through=parent_history_cutoff,
+            decision=request.branch_decision or "",
         )
 
         # Default time horizon adapts by depth
@@ -304,7 +311,6 @@ async def generate_future_selves(
             branch_decision=request.branch_decision,
             ancestor_summary=ancestor_summary,
             conversation_excerpts=conversation_excerpts,
-            sibling_names=collect_sibling_names(session_data, parent_key),
             depth=parent_self.depth_level,
             time_horizon=request.time_horizon or default_horizon,
         )
@@ -360,6 +366,8 @@ async def generate_future_selves(
         future_selves=future_selves,
         parent_node_id=parent_node_id,
         parent_branch_name=parent_branch_name,
+        parent_history_cutoff=parent_history_cutoff,
+        time_horizon=ctx.time_horizon,
         now=now,
         session_data=session_data,
     )

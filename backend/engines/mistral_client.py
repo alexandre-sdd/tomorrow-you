@@ -25,6 +25,7 @@ class MistralChatConfig:
     max_tokens: int = _runtime.max_tokens
     timeout_seconds: float = _runtime.timeout_seconds
     endpoint: str = _runtime.endpoint
+    reasoning_effort: str | None = None
 
 
 class ChatCompletionsClient:
@@ -187,3 +188,9 @@ class MistralChatClient(ChatCompletionsClient):
         if not resolved_key:
             raise ValueError("MISTRAL_API_KEY is required")
         super().__init__(resolved_key, config or MistralChatConfig())
+
+    def _build_payload(self, messages: Iterable[ChatMessage], stream: bool) -> dict[str, Any]:
+        payload = super()._build_payload(messages, stream)
+        if self.config.reasoning_effort is not None:
+            payload["reasoning_effort"] = self.config.reasoning_effort
+        return payload

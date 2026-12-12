@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pydantic.alias_generators import to_camel
+
 from backend.config.runtime import get_runtime_config
+
+from .branch_history import fork_cutoff, load_branch_history
 
 JsonDict = dict[str, Any]
 _runtime = get_runtime_config()
@@ -27,6 +31,9 @@ class ResolvedConversationContext:
     memory_notes: list[str]
     memory_path_node_ids: list[str]
     profile_summary: str
+    branch_history: list[JsonDict] = field(default_factory=list)
+    ancestor_cards: list[JsonDict] = field(default_factory=list)
+    time_horizon: str | None = None
 
 
 class ContextResolver:
@@ -36,7 +43,9 @@ class ContextResolver:
         self.storage_root = Path(storage_root or _runtime.cli.storage_root)
         self._profile_limits = _runtime.context_resolver.profile_summary_limits
 
-    def resolve(self, session_id: str, branch_name: str) -> ResolvedConversationContext:
+    def resolve(
+        self, session_id: str, branch_name: str, *, include_story: bool = True, through: float | None = None,
+    ) -> ResolvedConversationContext:
         session_dir = self.storage_root / session_id
         session = self._load_required_json(session_dir / "session.json")
 
@@ -63,6 +72,11 @@ class ContextResolver:
             memory_notes=notes,
             memory_path_node_ids=[str(node["id"]) for node in path_nodes],
             profile_summary=self._build_profile_summary(user_profile),
+            branch_history=load_branch_history(session_dir, path_nodes, through=through) if include_story else [],
+            ancestor_cards=[
+                node["selfCard"] for node in path_nodes[:-1] if isinstance(node.get("selfCard"), dict)
+            ],
+            time_horizon=path_nodes[-1].get("timeHorizon"),
         )
 
     def find_branch_for_self(self, session_id: str, self_id: str) -> str:
@@ -189,26 +203,44 @@ class ContextResolver:
 
     def _collect_facts(self, path_nodes: list[JsonDict]) -> list[JsonDict]:
         facts: list[JsonDict] = []
-        for node in path_nodes:
+        for index, node in enumerate(path_nodes):
             node_facts = node.get("facts")
-            if isinstance(node_facts, list):
-                facts.extend(item for item in node_facts if isinstance(item, dict))
+            if not isinstance(node_facts, list):
+                continue
+            cutoff = fork_cutoff(path_nodes[index + 1]) if index + 1 < len(path_nodes) else None
+            for fact in node_facts:
+                if not isinstance(fact, dict):
+                    continue
+                if cutoff is not None and fact.get("source") == "transcript_analysis":
+                    timestamp = fact.get("extractedAt")
+                    if not isinstance(timestamp, (int, float)) or timestamp >= cutoff:
+                        continue
+                facts.append(fact)
         return facts
 
     def _collect_notes(self, path_nodes: list[JsonDict]) -> list[str]:
         notes: list[str] = []
-        for node in path_nodes:
+        for index, node in enumerate(path_nodes):
             node_notes = node.get("notes")
-            if isinstance(node_notes, list):
-                notes.extend(item for item in node_notes if isinstance(item, str) and item.strip())
+            if not isinstance(node_notes, list):
+                continue
+            notes.extend(
+                note for note in node_notes
+                if isinstance(note, str) and note.strip()
+                and (index == len(path_nodes) - 1 or not note.startswith("Transcript insight ["))
+            )
         return notes
 
     def _build_profile_summary(self, profile: JsonDict) -> str:
-        core_values = self._join_str_list(profile.get("coreValues"), self._profile_limits.core_values)
+        core_values = self._join_str_list(
+            self._profile_field(profile, "core_values"), self._profile_limits.core_values,
+        )
         fears = self._join_str_list(profile.get("fears"), self._profile_limits.fears)
-        tensions = self._join_str_list(profile.get("hiddenTensions"), self._profile_limits.hidden_tensions)
-        decision_style = self._coerce_str(profile.get("decisionStyle"))
-        dilemma = self._coerce_str(profile.get("currentDilemma"))
+        tensions = self._join_str_list(
+            self._profile_field(profile, "hidden_tensions"), self._profile_limits.hidden_tensions,
+        )
+        decision_style = self._coerce_str(self._profile_field(profile, "decision_style"))
+        dilemma = self._coerce_str(self._profile_field(profile, "current_dilemma"))
 
         lines = [
             f"Core values: {core_values}",
@@ -217,7 +249,26 @@ class ContextResolver:
             f"Decision style: {decision_style}",
             f"Current dilemma: {dilemma}",
         ]
+        background_fields = (
+            ("career", "job_title", "Current job title"),
+            ("career", "industry", "Current industry"),
+            ("financial", "income_level", "Current income range"),
+            ("life_situation", "current_location", "Current location"),
+            ("personal", "relationships", "Current relationships"),
+            ("personal", "key_relationships", "Key people"),
+        )
+        for section_name, field_name, label in background_fields:
+            section = self._profile_field(profile, section_name)
+            if not isinstance(section, dict):
+                continue
+            value = self._profile_field(section, field_name)
+            detail = self._join_str_list(value, 5) if isinstance(value, list) else self._coerce_str(value)
+            if detail != "none":
+                lines.append(f"{label}: {detail}")
         return "\n".join(lines)
+
+    def _profile_field(self, profile: JsonDict, name: str) -> Any:
+        return profile.get(to_camel(name), profile.get(name))
 
     def _join_str_list(self, value: Any, limit: int) -> str:
         if not isinstance(value, list):

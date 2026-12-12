@@ -66,7 +66,6 @@ class GenerationContext:
     parent_self: SelfCard | None = None
     ancestor_summary: str = ""
     conversation_excerpts: list[str] = field(default_factory=list)
-    sibling_names: list[str] = field(default_factory=list)
 
     # Derived / overridable
     depth: int = 0
@@ -202,7 +201,6 @@ USER PROFILE:
 
 {conversation_section}
 
-{sibling_section}
 
 GENERATION RULES REMINDER:
 - Generate exactly {count} future selves.
@@ -363,7 +361,7 @@ class FutureSelfGenerator:
 
         # --- Depth framing ---
         if ctx.parent_self is None:
-            depth_framing = _ROOT_DEPTH_FRAMING
+            depth_framing = f"{_ROOT_DEPTH_FRAMING}\nTime from the present: {ctx.time_horizon}."
         else:
             depth_framing = _BRANCH_DEPTH_FRAMING.format(
                 count=ctx.count,
@@ -421,15 +419,7 @@ class FutureSelfGenerator:
             conversation_section = (
                 "CONVERSATION INSIGHTS (things revealed while talking to previously generated selves):\n"
                 f"{excerpts}\n"
-                "Use these revealed preferences and emotions to shape the generated personas."
-            )
-
-        # --- Sibling dedup ---
-        sibling_section = ""
-        if ctx.sibling_names:
-            names = ", ".join(ctx.sibling_names)
-            sibling_section = (
-                f"ALREADY GENERATED AT THIS LEVEL (avoid overlap): {names}"
+                "Carry established events into this future as its past. The new decision can change what happens next."
             )
 
         return _GENERATION_TEMPLATE.format(
@@ -445,7 +435,6 @@ class FutureSelfGenerator:
             parent_section=parent_section,
             ancestor_section=ancestor_section,
             conversation_section=conversation_section,
-            sibling_section=sibling_section,
         )
 
     # ------------------------------------------------------------------
@@ -463,8 +452,8 @@ class FutureSelfGenerator:
         used_voice_ids: set[str] = set()
         result: list[SelfCard] = []
 
-        for raw in raw_selves:
-            sid = hash_id(raw.name, parent_id, timestamp)
+        for index, raw in enumerate(raw_selves):
+            sid = hash_id(f"{raw.name}:{index}", parent_id, timestamp)
             voice_id = self._assign_voice(raw.visual_style.mood, used_voice_ids)
             card = SelfCard(
                 id=sid,

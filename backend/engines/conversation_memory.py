@@ -10,6 +10,7 @@ from typing import Any
 from backend.config.runtime import get_runtime_config
 from backend.config.settings import Settings
 
+from .branch_history import archive_conversation
 from .mistral_client import MistralChatClient, MistralChatConfig
 from .text_generation import create_text_chat_client
 
@@ -82,6 +83,7 @@ def append_conversation_turn(
             timestamp=now,
         ),
     ]
+    archive_conversation(session_dir, entries, transcript)
     _append_transcript_entries(transcript, entries)
     _trim_transcript(transcript)
     transcript_path.parent.mkdir(parents=True, exist_ok=True)
@@ -154,9 +156,11 @@ def _select_branch_conversation_entries(
 
         entry_branch = raw.get("branchName")
         entry_self = raw.get("selfId")
-        if branch_name and entry_branch and entry_branch != branch_name:
+        if entry_self and self_id and entry_self != self_id:
             continue
-        if self_id and entry_self and entry_self != self_id:
+        if entry_branch and branch_name and entry_branch != branch_name:
+            continue
+        if not (self_id and entry_self == self_id or branch_name and entry_branch == branch_name):
             continue
 
         content = raw.get("content")
