@@ -92,6 +92,24 @@ class RecruiterAccessTest(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 200)
 
+    def test_new_public_session_does_not_reuse_the_previous_interview(self):
+        browser = self.browser(PUBLIC_DEMO_DAILY_SESSIONS="2")
+        access = "/recruiter-api/access"
+        first = browser.post(access, json={}).json()["sessionId"]
+        self.assertEqual(browser.get(access).json()["sessionId"], first)
+
+        created = browser.post(access, json={"newSession": True})
+        self.assertEqual(created.status_code, 200, created.text)
+        second = created.json()["sessionId"]
+        self.assertNotEqual(second, first)
+        self.assertEqual(browser.get(access).json()["sessionId"], second)
+        self.assertEqual(browser.get("/recruiter-api/interview/status", params={"session_id": first}).status_code, 403)
+        self.assertEqual(browser.get("/recruiter-api/interview/status", params={"session_id": second}).status_code, 200)
+
+        rejected = browser.post(access, json={"newSession": True})
+        self.assertEqual(rejected.status_code, 429)
+        self.assertEqual(browser.get(access).json()["sessionId"], second)
+
     def test_budget_survives_restarts_and_counts_attempts(self):
         browser = self.browser()
         session = self.redeem(browser)

@@ -1,6 +1,7 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
+import { getRecruiterSession } from "@/lib/api";
 import { ScreenHeader } from "@/components/ScreenHeader";
 
 interface LandingScreenProps {
@@ -17,6 +18,19 @@ function defaultSessionId(): string {
 export function LandingScreen({ isLoading, isPrivate, recruiterSession, onBegin }: LandingScreenProps) {
   const [sessionId, setSessionId] = useState(defaultSessionId());
   const [userName, setUserName] = useState(isPrivate ? "User" : "");
+  const [resumeSession, setResumeSession] = useState<string>();
+  const isPublicEntry = !isPrivate && !recruiterSession;
+
+  useEffect(() => {
+    if (!isPublicEntry) return;
+    let active = true;
+    void getRecruiterSession().then(({ sessionId }) => {
+      if (active) setResumeSession(sessionId);
+    }).catch(() => {
+      if (active) setResumeSession(undefined);
+    });
+    return () => { active = false; };
+  }, [isPublicEntry]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -54,8 +68,18 @@ export function LandingScreen({ isLoading, isPrivate, recruiterSession, onBegin 
           />
         </label>
         <button type="submit" disabled={isLoading || (isPrivate && !sessionId.trim())}>
-          {isLoading ? "Starting..." : "Begin your journey"}
+          {isLoading ? "Starting..." : resumeSession ? "Start a new interview" : "Begin your journey"}
         </button>
+        {isPublicEntry && resumeSession ? (
+          <button
+            type="button"
+            className="ghost-button"
+            disabled={isLoading}
+            onClick={() => void onBegin({ sessionId: resumeSession, userName: "Guest" })}
+          >
+            Continue previous interview
+          </button>
+        ) : null}
       </form>
     </section>
   );

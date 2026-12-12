@@ -160,7 +160,7 @@ export function getRecruiterSession(): Promise<{ sessionId: string }> {
 }
 
 export function openPublicDemo(): Promise<{ sessionId: string }> {
-  return apiFetch("/access", { method: "POST", body: "{}" }, RECRUITER_API);
+  return apiFetch("/access", { method: "POST", body: JSON.stringify({ newSession: true }) }, RECRUITER_API);
 }
 
 export function redeemRecruiterInvite(code: string): Promise<{ sessionId: string }> {

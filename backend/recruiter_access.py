@@ -356,7 +356,8 @@ class RecruiterAccess:
             if not self.public_limit:
                 raise HTTPException(403, "Public sessions are currently unavailable.")
             budget_key, limit, expiry = public_key, self.public_limit, public_expires_at
-        if session:
+        start_new_public_session = "code" not in payload and payload.get("newSession") is True
+        if session and not start_new_public_session:
             return JSONResponse({"sessionId": session})
         token = secrets.token_urlsafe(32)
         session = f"recruiter_{secrets.token_hex(16)}"
