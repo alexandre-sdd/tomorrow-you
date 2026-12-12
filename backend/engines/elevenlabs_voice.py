@@ -20,6 +20,16 @@ class ElevenLabsInterviewVoiceService:
         self._voice_cfg = get_runtime_config().interview_voice
         self._client = ElevenLabs(api_key=self._settings.elevenlabs_api_key, timeout=25.0)
 
+    def create_realtime_token(self) -> str:
+        try:
+            result = self._client.tokens.single_use.create(
+                "realtime_scribe", max_session_duration_seconds=45,
+                request_options={"timeout_in_seconds": 2, "max_retries": 0},
+            )
+        except Exception as exc:
+            raise ElevenLabsVoiceError("Live transcription is unavailable.") from exc
+        return result.token
+
     def transcribe_bytes(
         self,
         audio_bytes: bytes,

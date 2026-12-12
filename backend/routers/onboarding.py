@@ -22,6 +22,7 @@ import binascii
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 from pathlib import Path
@@ -30,7 +31,7 @@ from typing import Any, AsyncGenerator, Iterator
 from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, HTTPException, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from mistralai.client import Mistral
 from starlette.concurrency import iterate_in_threadpool
 
@@ -59,6 +60,7 @@ from backend.models.schemas import (
     InterviewReplyRequest,
     InterviewReplyResponse,
     InterviewStartRequest,
+    InterviewLiveTranscriptionRequest,
     InterviewTranscribeRequest,
     InterviewTranscribeResponse,
     InterviewTtsRequest,
@@ -787,6 +789,28 @@ async def interview_reply_stream(request: InterviewReplyRequest) -> StreamingRes
             "Connection": "keep-alive",
         },
     )
+
+
+@router.post("/live-transcription-token")
+async def create_interview_live_transcription_token(
+    request: InterviewLiveTranscriptionRequest, http: Request,
+) -> JSONResponse:
+    """Issue a single-use browser token without exposing the ElevenLabs API key."""
+    if os.getenv("RAILWAY_ENVIRONMENT_ID") and getattr(http.state, "recruiter_session", None) != request.session_id:
+        raise HTTPException(403, "Start a session from the Tomorrow You homepage.")
+    _require_voice_enabled()
+    _load_session(request.session_id)
+    try:
+        token = await asyncio.wait_for(
+            asyncio.to_thread(ElevenLabsInterviewVoiceService().create_realtime_token), timeout=3.0,
+        )
+    except (ElevenLabsVoiceError, TimeoutError) as exc:
+        logger.warning(
+            "Live transcription token unavailable request_id=%s reason=%s",
+            getattr(http.state, "request_id", None), type(exc).__name__,
+        )
+        raise HTTPException(503, "Live transcription is unavailable.") from exc
+    return JSONResponse({"token": token}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/transcribe", response_model=InterviewTranscribeResponse)

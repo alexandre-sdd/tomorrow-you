@@ -7,6 +7,7 @@ import {
   branchConversation,
   completeInterview,
   getInterviewStatus,
+  getInterviewLiveToken,
   getPipelineStatus,
   openPublicDemo,
   replyConversation,
@@ -27,6 +28,7 @@ import { InterviewScreen } from "@/screens/InterviewScreen";
 import { LandingScreen } from "@/screens/LandingScreen";
 import { PublicDemoScreen } from "@/screens/PublicDemoScreen";
 import { RecruiterInviteScreen } from "@/screens/RecruiterInviteScreen";
+import { prepareLiveInterviewCaptions, type LiveInterviewCaptions } from "@/lib/liveInterviewCaptions";
 import { isRecruiterLocation, MAX_VOICE_CLIP_SECONDS } from "@/lib/recruiter";
 import { ProfileRevealScreen } from "@/screens/ProfileRevealScreen";
 import { SelfSelectionScreen } from "@/screens/SelfSelectionScreen";
@@ -99,6 +101,7 @@ export default function HomePage() {
   const [isReadyForGeneration, setIsReadyForGeneration] = useState(false);
   const [interviewBudget, setInterviewBudget] = useState<InterviewBudget | null>(null);
   const [interviewIssue, setInterviewIssue] = useState("");
+  const [liveCaption, setLiveCaption] = useState("");
   const [interviewRecordingNotice, setInterviewRecordingNotice] = useState("");
   const [retryInterviewClip, setRetryInterviewClip] = useState<Blob | null>(null);
 
@@ -133,6 +136,7 @@ export default function HomePage() {
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
 
+  const interviewCaptionsRef = useRef<LiveInterviewCaptions | null>(null);
   const interviewRecorderRef = useRef<MediaRecorder | null>(null);
   const interviewStreamRef = useRef<MediaStream | null>(null);
   const interviewChunksRef = useRef<Blob[]>([]);
@@ -189,7 +193,12 @@ export default function HomePage() {
     setIsPlayingConversationAudio(false);
   };
 
-  const releaseInterviewMic = () => {
+  const releaseInterviewMic = (keepCaptions = false) => {
+    if (!keepCaptions) {
+      interviewCaptionsRef.current?.cancel();
+      interviewCaptionsRef.current = null;
+      setLiveCaption("");
+    }
     if (interviewRecordingTimerRef.current !== null) {
       clearTimeout(interviewRecordingTimerRef.current);
       interviewRecordingTimerRef.current = null;
@@ -508,6 +517,25 @@ export default function HomePage() {
         return;
       }
       interviewStreamRef.current = stream;
+      const captions = await prepareLiveInterviewCaptions(
+        stream,
+        () => getInterviewLiveToken(sessionId),
+        setLiveCaption,
+        () => {
+          setLiveCaption("");
+          setInterviewRecordingNotice("Live captions unavailable. The recording will be transcribed after release.");
+        },
+      );
+      if (!interviewPressActiveRef.current || interviewStreamRef.current !== stream) {
+        captions?.cancel();
+        if (interviewStreamRef.current === stream) releaseInterviewMic();
+        return;
+      }
+      interviewCaptionsRef.current = captions;
+      if (!captions) {
+        setInterviewRecordingNotice("Live captions unavailable. The recording will be transcribed after release.");
+      }
+
       const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((type) =>
         MediaRecorder.isTypeSupported(type),
       );
@@ -520,17 +548,32 @@ export default function HomePage() {
           interviewChunksRef.current.push(event.data);
         }
       };
-      recorder.onstop = () => {
+      recorder.onstop = async () => {
         if (interviewRecorderRef.current !== recorder) return;
         const cancelled = interviewRecorderCancelledRef.current;
         const blob = new Blob(interviewChunksRef.current, { type: recorder.mimeType || "audio/webm" });
-        releaseInterviewMic();
+        const finalTranscript = !cancelled && captions ? captions.finish() : null;
+        releaseInterviewMic(Boolean(finalTranscript));
         if (cancelled) return;
+
+        if (finalTranscript) {
+          setIsTranscribingInterview(true);
+          const text = await finalTranscript;
+          if (interviewCaptionsRef.current !== captions) return;
+          interviewCaptionsRef.current = null;
+          setLiveCaption("");
+          setIsTranscribingInterview(false);
+          if (text) {
+            await handleInterviewSend(text, { speakReply: true });
+            return;
+          }
+        }
+
         if (!blob.size) {
           setInterviewIssue("No audio was captured. Try again or type your answer.");
           return;
         }
-        void transcribeInterviewClip(blob);
+        await transcribeInterviewClip(blob);
       };
       recorder.onerror = () => {
         releaseInterviewMic();
@@ -538,6 +581,7 @@ export default function HomePage() {
       };
 
       recorder.start();
+      captions?.start();
       setIsRecordingInterview(true);
       interviewRecordingTimerRef.current = setTimeout(() => {
         setInterviewRecordingNotice(`Recording stopped at the ${MAX_VOICE_CLIP_SECONDS}-second limit.`);
@@ -908,6 +952,7 @@ export default function HomePage() {
           budget={interviewBudget}
           issue={interviewIssue}
           recordingNotice={interviewRecordingNotice}
+          liveCaption={liveCaption}
           onRetryClip={retryInterviewClip ? () => transcribeInterviewClip(retryInterviewClip) : undefined}
           onRetryMessage={retryInterviewMessage}
           isCompleting={isCompletingOnboarding}

@@ -53,6 +53,7 @@ POST_LIMITS = {
 }
 # Voice requests still use the session lease and per-request validation.
 VOICE_POST_ROUTES = {
+    "/interview/live-transcription-token",
     "/interview/transcribe",
     "/interview/tts",
     "/conversation/transcribe",
@@ -434,6 +435,7 @@ class RecruiterAccess:
         scope["state"] = {
             **scope.get("state", {}),
             "focused_interview_reply": reservation.focused_reply,
+            "recruiter_session": session,
             "request_id": request_id,
         }
         response_status = 0

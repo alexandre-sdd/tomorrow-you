@@ -199,6 +199,12 @@ class InterviewReplyRequest(BaseModel):
     )
 
 
+class InterviewLiveTranscriptionRequest(BaseModel):
+    model_config = _camel_config()
+
+    session_id: str
+
+
 class InterviewTranscribeRequest(BaseModel):
     model_config = _camel_config()
 

@@ -17,6 +17,7 @@ interface InterviewScreenProps {
   budget: InterviewBudget | null;
   issue: string;
   recordingNotice: string;
+  liveCaption: string;
   onRetryClip?: () => Promise<void>;
   onRetryMessage: (message: ChatMessage) => void;
   isCompleting: boolean;
@@ -45,6 +46,7 @@ export function InterviewScreen({
   budget,
   issue,
   recordingNotice,
+  liveCaption,
   onRetryClip,
   onRetryMessage,
   isCompleting,
@@ -76,7 +78,7 @@ export function InterviewScreen({
     : isStartingRecording
       ? "Waiting for microphone…"
       : isTranscribing
-        ? "Transcribing recording…"
+        ? "Finalizing transcript…"
         : isSending
           ? "Waiting for reply…"
           : isSynthesizing
@@ -156,6 +158,13 @@ export function InterviewScreen({
         onRetry={onRetryMessage}
         retryDisabled={isBusy}
       />
+
+      {liveCaption ? (
+        <div className="live-caption" aria-label="Live captions">
+          <span>Live captions</span>
+          <p>{liveCaption}</p>
+        </div>
+      ) : null}
 
       <InputBar
         placeholder="Type your response..."
