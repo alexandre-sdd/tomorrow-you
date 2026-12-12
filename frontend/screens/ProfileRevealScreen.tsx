@@ -2,7 +2,6 @@
 
 import { useRef, useState } from "react";
 import { ProfileCard } from "@/components/ProfileCard";
-import { ScreenHeader } from "@/components/ScreenHeader";
 import { uploadUserPhoto } from "@/lib/api";
 import type { SelfCard, UserProfile } from "@/lib/types";
 
@@ -43,19 +42,14 @@ export function ProfileRevealScreen({
   }
 
   return (
-    <section className="stack-screen">
-      <ScreenHeader
-        eyebrow="Onboarding complete"
-        title="Your current self is ready"
-        subtitle="This profile snapshot will anchor future branching and conversations."
-      />
-
-      <ProfileCard profile={profile} />
-
-      <article className="surface-card current-self-card">
-        <h3>{currentSelf.name}</h3>
-        <p>{currentSelf.optimizationGoal}</p>
-      </article>
+    <section className="exploration-screen">
+      <header className="exploration-heading">
+        <h1>Your starting point</h1>
+        <button type="button" onClick={onContinue} className="exploration-primary">
+          Choose a path <span aria-hidden="true">→</span>
+        </button>
+      </header>
+      <ProfileCard profile={profile} focus={currentSelf.optimizationGoal} />
 
       {allowPhotoUpload && process.env.NEXT_PUBLIC_ENABLE_GENERATED_AVATARS === "true" && (
         <div className="photo-upload-section">
@@ -104,9 +98,6 @@ export function ProfileRevealScreen({
         </div>
       )}
 
-      <button type="button" onClick={onContinue} className="primary-cta">
-        View future selves
-      </button>
     </section>
   );
 }

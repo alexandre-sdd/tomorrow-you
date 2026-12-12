@@ -1,145 +1,111 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { BranchTreeModal } from "@/components/BranchTreeModal";
-import { ScreenHeader } from "@/components/ScreenHeader";
-import { SelfCardPanel } from "@/components/SelfCardPanel";
+import { useMemo } from "react";
+import { buildFuturePaths, futurePathTitle, traceFuturePath } from "@/lib/futurePaths";
+import { getTimeHorizonLabel } from "@/lib/timeHorizon";
 import type { SelfCard } from "@/lib/types";
 
 interface SelfSelectionScreenProps {
   futureSelves: SelfCard[];
   activeSelfId: string | null;
-  isRefreshingStatus: boolean;
-  onRefreshStatus: () => Promise<void>;
+  dilemma?: string;
+  notice?: string;
+  onBackToProfile?: () => void;
   onSelectSelf: (selfId: string) => void;
   onStartConversation: () => void;
 }
 
 export function SelfSelectionScreen({
-  futureSelves,
-  activeSelfId,
-  isRefreshingStatus,
-  onRefreshStatus,
-  onSelectSelf,
-  onStartConversation,
+  futureSelves, activeSelfId, dilemma, notice, onBackToProfile, onSelectSelf, onStartConversation,
 }: SelfSelectionScreenProps) {
-  const [isTreeOpen, setIsTreeOpen] = useState(false);
+  const tree = useMemo(() => buildFuturePaths(futureSelves), [futureSelves]);
+  const path = traceFuturePath(tree.byId, activeSelfId);
+  const selected = path.at(-1);
 
-  const byId = useMemo(() => {
-    const map = new Map<string, SelfCard>();
-    for (const selfCard of futureSelves) {
-      map.set(selfCard.id, selfCard);
-    }
-    return map;
-  }, [futureSelves]);
-
-  const activeSelf = activeSelfId ? byId.get(activeSelfId) ?? null : null;
-
-  const activePath = useMemo(() => {
-    if (!activeSelf) {
-      return [] as SelfCard[];
-    }
-    const path: SelfCard[] = [];
-    const seen = new Set<string>();
-    let cursor: SelfCard | null = activeSelf;
-
-    while (cursor && !seen.has(cursor.id)) {
-      path.push(cursor);
-      seen.add(cursor.id);
-      if (!cursor.parentSelfId) {
-        break;
-      }
-      cursor = byId.get(cursor.parentSelfId) ?? null;
-    }
-    path.reverse();
-    return path;
-  }, [activeSelf, byId]);
-  const maxDepth = useMemo(
-    () => futureSelves.reduce((acc, selfCard) => Math.max(acc, selfCard.depthLevel), 0),
-    [futureSelves],
-  );
+  function renderChoices(options: SelfCard[], selectedAtTier?: string) {
+    return (
+      <ul className="path-choices" aria-label="Available paths" data-many={options.length > 3}>
+        {options.map((option) => {
+          const title = futurePathTitle(option.name);
+          const branchCount = tree.children.get(option.id)?.length ?? 0;
+          return (
+            <li key={option.id} className="path-choice">
+              <button
+                type="button"
+                className="path-node"
+                aria-pressed={selected?.id === option.id}
+                data-on-path={selectedAtTier === option.id}
+                onClick={() => onSelectSelf(option.id)}
+              >
+                <span className="path-node-mark" aria-hidden="true">
+                  {option.avatarUrl ? <img src={option.avatarUrl} alt="" /> : <span />}
+                </span>
+                <span className="path-node-name">{title}</span>
+                <span className="path-node-meta">{getTimeHorizonLabel(option.depthLevel)}</span>
+                {branchCount > 0 ? <span className="path-child-count">{branchCount} {branchCount === 1 ? "branch" : "branches"}</span> : null}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
 
   return (
-    <section className="stack-screen">
-      <ScreenHeader
-        eyebrow="Exploration"
-        title="Choose who you want to meet"
-        subtitle="Pick a future self path. You can always return and branch again later."
-      />
+    <section className="exploration-screen">
+      <header className="exploration-heading">
+        <div>
+          <h1>Choose a path</h1>
+          {dilemma ? <p>{dilemma}</p> : null}
+        </div>
+        {onBackToProfile ? (
+          <button type="button" className="ghost-button exploration-back" onClick={onBackToProfile}>
+            Your profile
+          </button>
+        ) : null}
+      </header>
+      {notice ? <p className="exploration-notice" role="status">{notice}</p> : null}
 
-      <div className="status-actions">
-        <button
-          type="button"
-          className="ghost-button"
-          onClick={onRefreshStatus}
-          disabled={isRefreshingStatus}
-        >
-          {isRefreshingStatus ? "Refreshing..." : "Refresh pipeline status"}
-        </button>
-      </div>
-
-      <div className="selection-layout">
-        <article className="surface-card branch-map-launcher-card">
-          <p className="eyebrow">Branch Navigator</p>
-          <h2>Open tree view</h2>
-          <p className="branch-tree-hint">
-            Use the popup map to navigate visually between futures. Each node uses its avatar.
-          </p>
-          <div className="branch-map-stats">
-            <p>{futureSelves.length} futures generated</p>
-            <p>Deepest branch: {maxDepth}</p>
+      <div className="path-layout">
+        <div className="path-map" aria-label="Future path map">
+          <div className="path-origin">
+            <span className="path-origin-mark" aria-hidden="true" />
+            You today
           </div>
-          <button type="button" onClick={() => setIsTreeOpen(true)}>
-            Open branch map
-          </button>
-        </article>
-
-        <article className="surface-card branch-detail-card">
-          <p className="eyebrow">Selected Path</p>
-          {activePath.length > 0 ? (
-            <div className="path-chip-row">
-              {activePath.map((node) => (
-                <button
-                  key={node.id}
-                  type="button"
-                  className={activeSelfId === node.id ? "path-chip path-chip-active" : "path-chip"}
-                  onClick={() => onSelectSelf(node.id)}
-                >
-                  {node.name}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p className="empty-text">Choose a future self from the tree.</p>
+          {tree.roots.length ? renderChoices(tree.roots, path[0]?.id) : (
+            <p className="path-map-empty">No future paths are available yet.</p>
           )}
+          {path.map((node, index) => {
+            const options = tree.children.get(node.id);
+            return options?.length ? (
+              <section className="path-extension" key={node.id}>
+                <h2>Branches from {futurePathTitle(node.name)}</h2>
+                {renderChoices(options, path[index + 1]?.id)}
+              </section>
+            ) : null;
+          })}
+        </div>
 
-          {activeSelf ? (
-            <SelfCardPanel
-              selfCard={activeSelf}
-              isActive
-              onClick={() => onSelectSelf(activeSelf.id)}
-            />
-          ) : null}
-
-          <button
-            type="button"
-            onClick={onStartConversation}
-            disabled={!activeSelfId}
-            className="primary-cta"
-          >
-            Start conversation
-          </button>
-        </article>
+        <aside className="path-preview" aria-label="Path preview" aria-live="polite">
+          {selected ? (
+            <>
+              <p className="path-preview-time">{getTimeHorizonLabel(selected.depthLevel)}</p>
+              <h2>{futurePathTitle(selected.name)}</h2>
+              {selected.branchDecision ? <p className="path-preview-decision">{selected.branchDecision}</p> : null}
+              <dl>
+                <div><dt>What you prioritize</dt><dd>{selected.optimizationGoal}</dd></div>
+                <div><dt>The trade-off</dt><dd>{selected.tradeOff}</dd></div>
+              </dl>
+              <button type="button" onClick={onStartConversation}>Talk to this future self <span aria-hidden="true">↗</span></button>
+            </>
+          ) : (
+            <div className="path-preview-empty">
+              <h2>Explore your options</h2>
+              <p>Choose a node to see what this path prioritizes and what you might give up.</p>
+            </div>
+          )}
+        </aside>
       </div>
-
-      <BranchTreeModal
-        isOpen={isTreeOpen}
-        title="Choose Your Future Node"
-        futureSelves={futureSelves}
-        activeSelfId={activeSelfId}
-        onSelectSelf={onSelectSelf}
-        onClose={() => setIsTreeOpen(false)}
-      />
     </section>
   );
 }

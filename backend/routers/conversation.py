@@ -4,6 +4,7 @@ import asyncio
 import base64
 import binascii
 import json
+import logging
 import re
 from typing import Any, AsyncGenerator, Iterator
 
@@ -35,6 +36,8 @@ from backend.models.schemas import (
 )
 
 router = APIRouter(prefix="/conversation", tags=["conversation"])
+logger = logging.getLogger(__name__)
+VOICE_PROVIDER_TIMEOUT_SECONDS = 30
 
 
 def _require_voice_enabled() -> None:
@@ -483,12 +486,12 @@ async def conversation_transcribe(
 
     voice_service = ElevenLabsInterviewVoiceService()
     try:
-        transcript = await asyncio.to_thread(
-            voice_service.transcribe_bytes,
-            audio_bytes,
-            mime_type,
-            request.language_code,
+        transcript = await asyncio.wait_for(
+            asyncio.to_thread(voice_service.transcribe_bytes, audio_bytes, mime_type, request.language_code),
+            timeout=VOICE_PROVIDER_TIMEOUT_SECONDS,
         )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="The transcription service timed out. Try again.") from exc
     except ElevenLabsVoiceError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -547,27 +550,27 @@ async def conversation_tts(
     first_chunk = b""
     last_error: Exception | None = None
 
-    for candidate_voice_id in candidate_voice_ids:
-        try:
-            attempted_stream = voice_service.synthesize_stream(
-                text=text,
-                voice_id=candidate_voice_id,
-            )
-            attempted_first_chunk = next(attempted_stream)
-            selected_voice_id = candidate_voice_id
-            chunk_stream = attempted_stream
-            first_chunk = attempted_first_chunk
-            last_error = None
-            break
-        except StopIteration:
-            selected_voice_id = candidate_voice_id
-            chunk_stream = iter(())
-            first_chunk = b""
-            last_error = None
-            break
-        except Exception as exc:
-            last_error = exc
-            continue
+    try:
+        async with asyncio.timeout(VOICE_PROVIDER_TIMEOUT_SECONDS):
+            for candidate_voice_id in candidate_voice_ids:
+                try:
+                    attempted_stream = voice_service.synthesize_stream(
+                        text=text,
+                        voice_id=candidate_voice_id,
+                    )
+                    attempted_first_chunk = await asyncio.to_thread(next, attempted_stream, b"")
+                    if not attempted_first_chunk:
+                        raise ElevenLabsVoiceError("The speech service returned no audio.")
+                    selected_voice_id = candidate_voice_id
+                    chunk_stream = attempted_stream
+                    first_chunk = attempted_first_chunk
+                    last_error = None
+                    break
+                except Exception as exc:
+                    last_error = exc
+                    continue
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="The speech service timed out. Try again.") from exc
 
     if chunk_stream is None:
         raise HTTPException(
@@ -582,8 +585,8 @@ async def conversation_tts(
             for chunk in chunk_stream:
                 if chunk:
                     yield chunk
-        except Exception:
-            return
+        except ElevenLabsVoiceError:
+            logger.warning("Conversation audio stream ended early.")
 
     return StreamingResponse(
         _audio_stream(),

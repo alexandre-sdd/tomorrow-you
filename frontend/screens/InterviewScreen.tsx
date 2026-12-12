@@ -159,15 +159,9 @@ export function InterviewScreen({
         retryDisabled={isBusy}
       />
 
-      {liveCaption ? (
-        <div className="live-caption" aria-label="Live captions">
-          <span>Live captions</span>
-          <p>{liveCaption}</p>
-        </div>
-      ) : null}
-
       <InputBar
         placeholder="Type your response..."
+        liveCaption={isRecording || (isTranscribing && liveCaption) ? liveCaption : undefined}
         submitLabel={isSending ? "Sending..." : "Send"}
         disabled={isBusy || repliesExhausted}
         secondaryActionLabel={recordButtonLabel}

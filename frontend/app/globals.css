@@ -321,24 +321,6 @@ button:disabled {
   min-width: 0;
 }
 
-.live-caption {
-  min-width: 0;
-  padding: 12px 16px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-  overflow-wrap: anywhere;
-}
-
-.live-caption span {
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.live-caption p {
-  margin: 4px 0 0;
-}
-
 .message-delivery {
   display: flex;
   align-items: center;

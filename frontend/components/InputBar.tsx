@@ -1,9 +1,10 @@
 "use client";
 
-import { FormEvent, useRef, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 
 interface InputBarProps {
   placeholder: string;
+  liveCaption?: string;
   submitLabel?: string;
   disabled?: boolean;
   secondaryActionLabel?: string;
@@ -19,6 +20,7 @@ interface InputBarProps {
 
 export function InputBar({
   placeholder,
+  liveCaption,
   submitLabel = "Send",
   disabled,
   secondaryActionLabel,
@@ -33,6 +35,12 @@ export function InputBar({
 }: InputBarProps) {
   const [value, setValue] = useState("");
   const activePress = useRef<number | "keyboard" | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (input && liveCaption !== undefined) input.scrollLeft = input.scrollWidth;
+  }, [liveCaption]);
 
   const finishPress = (press: number | "keyboard", cancelled = false) => {
     if (activePress.current !== press) return;
@@ -54,9 +62,12 @@ export function InputBar({
   return (
     <form className="input-row" onSubmit={handleSubmit}>
       <input
-        value={value}
+        ref={inputRef}
+        value={liveCaption ?? value}
         onChange={(event) => setValue(event.target.value)}
-        placeholder={placeholder}
+        placeholder={liveCaption === undefined ? placeholder : "Live captions…"}
+        aria-label={liveCaption === undefined ? undefined : "Live captions"}
+        readOnly={liveCaption !== undefined}
         disabled={disabled}
       />
       {secondaryActionLabel && (onSecondaryAction || onSecondaryActionPressStart || onSecondaryActionPressEnd) ? (

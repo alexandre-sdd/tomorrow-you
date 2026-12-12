@@ -1,24 +1,25 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { BranchTreeModal } from "@/components/BranchTreeModal";
 import { ChatPanel } from "@/components/ChatPanel";
 import { InputBar } from "@/components/InputBar";
-import { ScreenHeader } from "@/components/ScreenHeader";
-import { SelfCardPanel } from "@/components/SelfCardPanel";
+import { buildFuturePaths, futurePathTitle } from "@/lib/futurePaths";
 import type { SelfCard } from "@/lib/types";
 import type { ConversationHistoryMessage } from "@/lib/api";
 import { getTimeHorizonLabel } from "@/lib/timeHorizon";
 
 interface ConversationScreenProps {
-  sessionId: string;
   futureSelves: SelfCard[];
   activeSelfId: string;
   historiesBySelf: Record<string, ConversationHistoryMessage[]>;
   isSendingMessage: boolean;
   isBranching: boolean;
   isRecording: boolean;
+  isStartingRecording: boolean;
   isTranscribing: boolean;
+  liveCaption: string;
+  captionsUnavailable: boolean;
+  voiceIssue: string;
   isSynthesizing: boolean;
   isPlaying: boolean;
   canReplayLastAudio: boolean;
@@ -26,280 +27,160 @@ interface ConversationScreenProps {
   onSendMessage: (message: string) => Promise<void>;
   onBranch: (numFutures: number, decision: string) => Promise<void>;
   onStartRecording: () => Promise<void>;
-  onStopRecording: () => Promise<void>;
+  onStopRecording: () => void;
+  onCancelRecording: () => void;
   onReplayLastAudio: () => Promise<void>;
   onBackToSelection: () => void;
 }
 
 export function ConversationScreen({
-  sessionId,
-  futureSelves,
-  activeSelfId,
-  historiesBySelf,
-  isSendingMessage,
-  isBranching,
-  isRecording,
-  isTranscribing,
-  isSynthesizing,
-  isPlaying,
-  canReplayLastAudio,
-  onChangeSelf,
-  onSendMessage,
-  onBranch,
-  onStartRecording,
-  onStopRecording,
-  onReplayLastAudio,
-  onBackToSelection,
+  futureSelves, activeSelfId, historiesBySelf, isSendingMessage, isBranching, isRecording, isStartingRecording,
+  isTranscribing, liveCaption, captionsUnavailable, voiceIssue, isSynthesizing, isPlaying, canReplayLastAudio,
+  onChangeSelf, onSendMessage, onBranch, onStartRecording, onStopRecording, onCancelRecording,
+  onReplayLastAudio, onBackToSelection,
 }: ConversationScreenProps) {
   const [decisionsBySelf, setDecisionsBySelf] = useState<Record<string, string>>({});
   const [branchCount, setBranchCount] = useState(3);
-  const [isTreeOpen, setIsTreeOpen] = useState(false);
+  const tree = useMemo(() => buildFuturePaths(futureSelves), [futureSelves]);
+  const activeSelf = tree.byId.get(activeSelfId);
+  const messages = (historiesBySelf[activeSelfId] ?? []).map((entry, index) => ({
+    id: `${activeSelfId}_${index}`, role: entry.role, content: entry.content,
+  }));
 
-  const byId = useMemo(() => {
-    const map = new Map<string, SelfCard>();
-    for (const selfCard of futureSelves) {
-      map.set(selfCard.id, selfCard);
-    }
-    return map;
-  }, [futureSelves]);
-
-  const childrenByParent = useMemo(() => {
-    const map = new Map<string, SelfCard[]>();
-    for (const selfCard of futureSelves) {
-      const parent = selfCard.parentSelfId ?? "__root__";
-      const list = map.get(parent) ?? [];
-      list.push(selfCard);
-      map.set(parent, list);
-    }
-    for (const list of map.values()) {
-      list.sort((a, b) => {
-        if (a.depthLevel !== b.depthLevel) {
-          return a.depthLevel - b.depthLevel;
-        }
-        return a.name.localeCompare(b.name);
-      });
-    }
-    return map;
-  }, [futureSelves]);
-
-  const activeSelf = useMemo(
-    () => futureSelves.find((selfCard) => selfCard.id === activeSelfId) ?? null,
-    [futureSelves, activeSelfId],
-  );
-
-  const messages = useMemo(() => {
-    const history = historiesBySelf[activeSelfId] || [];
-    return history.map((entry, index) => ({
-      id: `${activeSelfId}_${entry.role}_${index}`,
-      role: entry.role,
-      content: entry.content,
-    }));
-  }, [activeSelfId, historiesBySelf]);
-
-  const activePath = useMemo(() => {
-    if (!activeSelf) {
-      return [] as SelfCard[];
-    }
-    const path: SelfCard[] = [];
-    const seen = new Set<string>();
-    let cursor: SelfCard | null = activeSelf;
-
-    while (cursor && !seen.has(cursor.id)) {
-      path.push(cursor);
-      seen.add(cursor.id);
-      if (!cursor.parentSelfId) {
-        break;
-      }
-      cursor = byId.get(cursor.parentSelfId) ?? null;
-    }
-
-    path.reverse();
-    return path;
-  }, [activeSelf, byId]);
-
-  const parentSelf = useMemo(
-    () => (activeSelf?.parentSelfId ? byId.get(activeSelf.parentSelfId) ?? null : null),
-    [activeSelf, byId],
-  );
-
-  const activeChildren = useMemo(
-    () => (activeSelf ? childrenByParent.get(activeSelf.id) ?? [] : []),
-    [activeSelf, childrenByParent],
-  );
-
-  const horizonLabel = activeSelf ? getTimeHorizonLabel(activeSelf.depthLevel) : "Present";
-  const activeChildrenLabel = `${activeChildren.length} child${activeChildren.length === 1 ? "" : "ren"}`;
-  const isVoiceBusy = isTranscribing || isSynthesizing;
   const branchDecision = decisionsBySelf[activeSelfId] ?? "";
   const hasReply = messages.some(({ role }) => role === "assistant");
-  const canBranch = hasReply && Boolean(branchDecision.trim());
-  const inputDisabled = isSendingMessage || isBranching || isVoiceBusy || isRecording;
-  const recordButtonLabel = isRecording ? "■" : "🎙";
-  const recordButtonTitle = isRecording ? "Release to stop" : "Hold to talk";
-  const voiceStatus = isRecording
-    ? "Recording..."
-    : isTranscribing
-      ? "Transcribing..."
-      : isSynthesizing
-        ? "Synthesizing reply..."
-        : isPlaying
-          ? "Playing reply..."
-          : "Voice ready";
+  const isBusy = isSendingMessage || isBranching || isTranscribing || isSynthesizing;
+  const inputDisabled = isBusy || isStartingRecording || isRecording;
+  const showLiveCaption = !captionsUnavailable && (isRecording || (isTranscribing && Boolean(liveCaption)));
+  let voiceStatus = "";
+  if (isStartingRecording) voiceStatus = "Preparing microphone…";
+  else if (isRecording) voiceStatus = captionsUnavailable ? "Release to transcribe the recording." : "Recording…";
+  else if (isTranscribing) voiceStatus = captionsUnavailable ? "Transcribing recording…" : "Finalizing transcript…";
+  else if (isSynthesizing) voiceStatus = "Preparing spoken reply…";
+  else if (isPlaying) voiceStatus = "Playing reply…";
 
   if (!activeSelf) {
     return (
-      <section className="stack-screen">
-        <ScreenHeader
-          title="No active self selected"
-          subtitle="Select a self from the list to continue."
-        />
-        <button type="button" onClick={onBackToSelection}>
-          Back to selection
-        </button>
+      <section className="exploration-screen">
+        <h1>Choose a path first</h1>
+        <button type="button" onClick={onBackToSelection}>View paths</button>
       </section>
     );
   }
 
+  const title = futurePathTitle(activeSelf.name);
+  const parent = activeSelf.parentSelfId ? tree.byId.get(activeSelf.parentSelfId) : undefined;
+  const children = tree.children.get(activeSelf.id) ?? [];
+
   return (
-    <section className="conversation-layout">
-      <aside className="surface-card conversation-sidebar">
-        <p className="eyebrow">Session {sessionId}</p>
-        <h2>Node Navigator</h2>
-        <button type="button" onClick={() => setIsTreeOpen(true)}>
-          Open branch map
-        </button>
-        <div className="path-chip-row">
-          {activePath.map((node) => (
-            <button
-              key={node.id}
-              type="button"
-              className={activeSelfId === node.id ? "path-chip path-chip-active" : "path-chip"}
-              onClick={() => onChangeSelf(node.id)}
-            >
-              {node.name}
-            </button>
-          ))}
+    <section className="exploration-screen future-conversation">
+      <button type="button" className="ghost-button exploration-back" onClick={onBackToSelection}>
+        <span aria-hidden="true">←</span> Back to paths
+      </button>
+
+      <header className="future-conversation-heading">
+        <span className="path-node-mark" aria-hidden="true">
+          {activeSelf.avatarUrl ? <img src={activeSelf.avatarUrl} alt="" /> : <span />}
+        </span>
+        <div>
+          <p>{getTimeHorizonLabel(activeSelf.depthLevel)}</p>
+          <h1>{title}</h1>
         </div>
-        <p className="status-hint">
-          Current node has {activeChildrenLabel}.
-        </p>
-        <div className="sidebar-node-actions">
-          <button
-            type="button"
-            className="ghost-button"
-            onClick={() => parentSelf && onChangeSelf(parentSelf.id)}
-            disabled={!parentSelf}
-          >
-            Go to parent
-          </button>
-          <button
-            type="button"
-            className="ghost-button"
-            onClick={() => {
-              if (activeChildren.length > 0) {
-                onChangeSelf(activeChildren[0].id);
-              }
-            }}
-            disabled={activeChildren.length === 0}
-          >
-            Go to first child
-          </button>
+      </header>
+
+      <div className="future-conversation-layout">
+        <div className="future-conversation-chat">
+          <ChatPanel messages={messages} emptyText="Ask what life is like on this path." />
+
+          <InputBar
+            placeholder="Ask your future self..."
+            liveCaption={showLiveCaption ? liveCaption : undefined}
+            submitLabel={isSendingMessage ? "Sending..." : "Send"}
+            disabled={inputDisabled}
+            secondaryActionLabel={isRecording ? "■" : "🎙"}
+            secondaryActionTitle={isRecording || isStartingRecording ? "Release to stop" : "Hold to talk"}
+            secondaryActionClassName={isRecording ? "recording-button icon-button" : "ghost-button icon-button"}
+            secondaryActionDisabled={isBusy}
+            onSecondaryActionPressStart={onStartRecording}
+            onSecondaryActionPressEnd={onStopRecording}
+            onSecondaryActionPressCancel={onCancelRecording}
+            onSubmit={onSendMessage}
+          />
+
+          {voiceStatus || voiceIssue || canReplayLastAudio ? (
+            <div className="future-voice-actions">
+              {canReplayLastAudio ? (
+                <button type="button" className="ghost-button" onClick={onReplayLastAudio} disabled={inputDisabled}>
+                  Play last reply
+                </button>
+              ) : null}
+              {voiceIssue ? <p className="voice-status" role="alert">{voiceIssue}</p> : null}
+              {voiceStatus ? <p className="voice-status" role="status">{voiceStatus}</p> : null}
+            </div>
+          ) : null}
         </div>
-        <SelfCardPanel
-          selfCard={activeSelf}
-          isActive
-          onClick={() => onChangeSelf(activeSelf.id)}
-        />
-        <button type="button" className="ghost-button" onClick={onBackToSelection}>
-          Back to selection
-        </button>
-      </aside>
 
-      <section className="stack-screen conversation-main">
-        <ScreenHeader
-          eyebrow="Conversation"
-          title={activeSelf.name}
-          subtitle={`${activeSelf.toneOfVoice} · ${horizonLabel}`}
-        />
+        <aside className="conversation-path-details">
+          <details className="exploration-disclosure">
+            <summary>About this path</summary>
+            <dl>
+              <div><dt>What you prioritize</dt><dd>{activeSelf.optimizationGoal}</dd></div>
+              <div><dt>The trade-off</dt><dd>{activeSelf.tradeOff}</dd></div>
+            </dl>
+          </details>
 
-        <form
-          className="surface-card status-card branch-row"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (canBranch && !inputDisabled) {
-              void onBranch(branchCount, branchDecision.trim());
-            }
-          }}
-        >
-          <label className="branch-decision">
-            Which decision do you want to explore?
-            <input
-              value={branchDecision}
-              placeholder="I take the job but stay in my city"
-              maxLength={500}
-              required
-              disabled={isBranching}
-              onChange={(event) => {
-                const decision = event.target.value;
-                setDecisionsBySelf((previous) => ({ ...previous, [activeSelfId]: decision }));
-              }}
-            />
-          </label>
-          {!hasReply && (
-            <p className="status-hint branch-decision">Talk to this future self before branching.</p>
-          )}
-          <label>
-            Number of outcomes
-            <select
-              value={branchCount}
-              onChange={(event) => setBranchCount(Number(event.target.value))}
-              disabled={isBranching}
-            >
-              <option value={2}>2</option>
-              <option value={3}>3</option>
-            </select>
-          </label>
-          <button type="submit" disabled={!canBranch || inputDisabled}>
-            {isBranching ? "Branching..." : "Branch from this decision"}
-          </button>
-          <button
-            type="button"
-            className="ghost-button"
-            onClick={onReplayLastAudio}
-            disabled={!canReplayLastAudio || isRecording || isTranscribing}
-          >
-            Play last reply
-          </button>
-          <p className="voice-status">{voiceStatus}</p>
-        </form>
+          {parent || children.length ? (
+            <div className="related-paths" aria-label="Related paths">
+              {parent ? (
+                <button type="button" className="ghost-button" onClick={() => onChangeSelf(parent.id)}>
+                  <span aria-hidden="true">↑</span> {futurePathTitle(parent.name)}
+                </button>
+              ) : null}
+              {children.map((child) => (
+                <button key={child.id} type="button" className="ghost-button" onClick={() => onChangeSelf(child.id)}>
+                  <span aria-hidden="true">↳</span> {futurePathTitle(child.name)}
+                </button>
+              ))}
+            </div>
+          ) : null}
 
-        <ChatPanel
-          messages={messages}
-          emptyText="Start talking to this future self."
-        />
-
-        <InputBar
-          placeholder="Ask your future self..."
-          submitLabel={isSendingMessage ? "Sending..." : "Send"}
-          disabled={inputDisabled}
-          secondaryActionLabel={recordButtonLabel}
-          secondaryActionTitle={recordButtonTitle}
-          secondaryActionClassName={isRecording ? "recording-button icon-button" : "ghost-button icon-button"}
-          secondaryActionDisabled={isSendingMessage || isBranching || isVoiceBusy}
-          onSecondaryActionPressStart={onStartRecording}
-          onSecondaryActionPressEnd={onStopRecording}
-          onSubmit={onSendMessage}
-        />
-      </section>
-
-      <BranchTreeModal
-        isOpen={isTreeOpen}
-        title="Conversation Branch Map"
-        futureSelves={futureSelves}
-        activeSelfId={activeSelfId}
-        onSelectSelf={onChangeSelf}
-        onClose={() => setIsTreeOpen(false)}
-      />
+          {hasReply ? (
+            <details className="exploration-disclosure" key={activeSelfId}>
+              <summary>Explore another decision</summary>
+              <form
+                className="future-branch-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (branchDecision.trim() && !inputDisabled) void onBranch(branchCount, branchDecision.trim());
+                }}
+              >
+                <label>
+                  What would you do differently?
+                  <input
+                    value={branchDecision}
+                    placeholder="I take the job and stay in my city"
+                    maxLength={500}
+                    disabled={isBranching}
+                    onChange={(event) => {
+                      const decision = event.target.value;
+                      setDecisionsBySelf((previous) => ({ ...previous, [activeSelfId]: decision }));
+                    }}
+                  />
+                </label>
+                <label>
+                  Outcomes to explore
+                  <select value={branchCount} onChange={(event) => setBranchCount(Number(event.target.value))} disabled={isBranching}>
+                    <option value={2}>2</option><option value={3}>3</option>
+                  </select>
+                </label>
+                <button type="submit" disabled={inputDisabled || !branchDecision.trim()}>
+                  {isBranching ? "Creating paths…" : "Create branches"}
+                </button>
+              </form>
+            </details>
+          ) : null}
+        </aside>
+      </div>
     </section>
   );
 }

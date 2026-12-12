@@ -152,6 +152,34 @@ class RecruiterAccessTest(unittest.TestCase):
         self.assertEqual(at_clip_limit.status_code, 200)
         self.assertEqual(at_clip_limit.headers["x-interview-budget"], '{"regularReplies":8,"replies":11}')
 
+    def test_conversation_voice_turns_continue_past_five_replies(self):
+        browser = self.browser()
+        session = self.redeem(browser)
+        fields = {"sessionId": session, "selfId": "future-self"}
+        clip = self.make_audio(0.5)
+        history = []
+
+        for index in range(12):
+            with self.subTest(turn=index + 1):
+                batch = browser.post("/recruiter-api/conversation/transcribe", json={
+                    **fields, "audioBase64": clip,
+                })
+                self.assertEqual(batch.status_code, 200, batch.text)
+
+                message = f"Voice message {index + 1}"
+                reply = browser.post("/recruiter-api/conversation/reply", json={
+                    **fields, "message": message, "history": history[-10:],
+                })
+                self.assertEqual(reply.status_code, 200, reply.text)
+
+                spoken = f"Spoken reply {index + 1}"
+                tts = browser.post("/recruiter-api/conversation/tts", json={**fields, "text": spoken})
+                self.assertEqual(tts.status_code, 200, tts.text)
+                history.extend((
+                    {"role": "user", "content": message},
+                    {"role": "assistant", "content": spoken},
+                ))
+
     def test_one_mutation_at_a_time(self):
         browser = self.browser()
         session = self.redeem(browser)

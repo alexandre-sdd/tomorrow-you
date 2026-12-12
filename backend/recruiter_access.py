@@ -34,6 +34,8 @@ MAX_AUDIO_SECONDS = 30
 MAX_AUDIO_BODY = 1_300_000
 MAX_JSON_BODY = 32_000
 INTERVIEW_REPLY = "/interview/reply"
+CONVERSATION_REPLY = "/conversation/reply"
+MAX_CONVERSATION_HISTORY_MESSAGES = 10
 INTERVIEW_REGULAR_REPLIES = 8
 INTERVIEW_REPLY_RESERVE = 3
 INTERVIEW_RETRY_LIMIT = 3
@@ -48,11 +50,11 @@ POST_LIMITS = {
     INTERVIEW_REPLY: INTERVIEW_REGULAR_REPLIES + INTERVIEW_REPLY_RESERVE,
     "/interview/complete": 2,
     "/pipeline/start-exploration": 2,
-    "/conversation/reply": 5,
     "/pipeline/branch-conversation": 1,
 }
-# Voice requests still use the session lease and per-request validation.
-VOICE_POST_ROUTES = {
+# Chat and voice still use the session lease and per-request validation.
+POST_ROUTES_WITHOUT_SESSION_LIMIT = {
+    CONVERSATION_REPLY,
     "/interview/transcribe",
     "/interview/tts",
     "/conversation/transcribe",
@@ -297,10 +299,10 @@ class RecruiterAccess:
                     except sqlite3.Error:
                         logger.warning("Could not read interview budget request_id=%s", request_id)
                 message["headers"] = headers
-                if message["status"] >= 400 and route.startswith("/interview/"):
+                if message["status"] >= 400 and route.startswith(("/interview/", "/conversation/")):
                     limit = next((v.decode() for k, v in headers if k == b"x-demo-limit"), "")
                     logger.warning(
-                        "Interview request failed request_id=%s route=%s status=%d limit=%s elapsed_ms=%d",
+                        "Demo request failed request_id=%s route=%s status=%d limit=%s elapsed_ms=%d",
                         request_id, route, message["status"], limit, (time.monotonic() - started) * 1000,
                     )
             await send(message)
@@ -377,7 +379,7 @@ class RecruiterAccess:
             await self.app(scope, request.receive, send)
             return
 
-        if request.method != "POST" or (route not in POST_LIMITS and route not in VOICE_POST_ROUTES):
+        if request.method != "POST" or (route not in POST_LIMITS and route not in POST_ROUTES_WITHOUT_SESSION_LIMIT):
             raise HTTPException(404, "This action is unavailable for recruiter access.")
         is_audio = route.endswith("/transcribe")
         payload = await self.json_body(request, MAX_AUDIO_BODY if is_audio else MAX_JSON_BODY)
@@ -404,11 +406,11 @@ class RecruiterAccess:
             fingerprint = _digest(payload["userMessage"].strip())
         if route == "/interview/complete":
             _text(payload, "userConfirmedDilemma", 500, required=False)
-        if route == "/conversation/reply":
+        if route == CONVERSATION_REPLY:
             _text(payload, "message", 2400)
             history = payload.get("history", [])
-            if not isinstance(history, list) or len(history) > 10:
-                raise HTTPException(400, "This invite supports up to five conversation replies.")
+            if not isinstance(history, list) or len(history) > MAX_CONVERSATION_HISTORY_MESSAGES:
+                raise HTTPException(400, "Send only the most recent ten conversation messages as history.")
             for turn in history:
                 if not isinstance(turn, dict) or turn.get("role") not in ("user", "assistant"):
                     raise HTTPException(400, "Invalid conversation history.")

@@ -1,6 +1,12 @@
 import type { SelfCard, UserProfile } from "./types";
 import { recruiterAudio, RECRUITER_API } from "./recruiter";
 
+const CONVERSATION_AUDIO_TIMEOUT_MS = 35_000;
+// Keep public chat requests within the gateway's history and JSON body limits.
+const PUBLIC_CHAT_HISTORY_MESSAGES = 10;
+const PUBLIC_CHAT_HISTORY_MESSAGE_CHARS = 2800;
+const PUBLIC_CHAT_REQUEST_BYTES = 32_000;
+
 const API_BASE =
   (process.env.NEXT_PUBLIC_API_BASE_URL?.trim() || "/api").replace(/\/+$/, "");
 
@@ -407,13 +413,17 @@ export async function transcribeConversationAudio(params: {
   selfId: string;
   audioBlob: Blob;
   languageCode?: string;
+  signal?: AbortSignal;
 }): Promise<ConversationTranscribeResponse> {
   const blob = apiBase() === RECRUITER_API ? await recruiterAudio(params.audioBlob) : params.audioBlob;
   const mimeType = blob.type || "audio/webm";
   const audioBase64 = await blobToBase64(blob);
 
+  const timeout = AbortSignal.timeout(CONVERSATION_AUDIO_TIMEOUT_MS);
+  const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
   const raw = await apiFetch<Dict>("/conversation/transcribe", {
     method: "POST",
+    signal,
     body: JSON.stringify({
       sessionId: params.sessionId,
       selfId: params.selfId,
@@ -439,6 +449,7 @@ export async function synthesizeConversationAudio(params: {
 }): Promise<Blob> {
   const response = await fetch(`${apiBase()}/conversation/tts`, {
     method: "POST",
+    signal: AbortSignal.timeout(CONVERSATION_AUDIO_TIMEOUT_MS),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       sessionId: params.sessionId,
@@ -450,23 +461,22 @@ export async function synthesizeConversationAudio(params: {
   });
 
   if (!response.ok) {
+    const text = await response.text();
     let detail = `Request failed: ${response.status}`;
     try {
-      const payload = (await response.json()) as Dict;
-      const serverDetail = payload.detail;
-      if (typeof serverDetail === "string" && serverDetail.trim()) {
-        detail = serverDetail;
-      }
+      const message = getStr(asObject(JSON.parse(text)), "detail");
+      if (message.trim()) detail = message;
     } catch {
-      const rawText = await response.text();
-      if (rawText.trim()) {
-        detail = rawText;
-      }
+      // Keep the HTTP status if the public gateway returned a non-JSON error.
     }
-    throw new Error(detail);
+    throw new ApiError(detail, response);
   }
 
-  return response.blob();
+  const blob = await response.blob();
+  if (!blob.size || !/^(audio\/|application\/octet-stream)/i.test(blob.type)) {
+    throw new Error("The speech service returned no playable audio.");
+  }
+  return blob;
 }
 
 export async function getInterviewStatus(sessionId: string): Promise<InterviewStatusResponse> {
@@ -546,33 +556,37 @@ export async function replyConversation(params: {
   message: string;
   history: ConversationHistoryMessage[];
 }): Promise<ConversationReplyResponse> {
+  const base = apiBase();
+  const request = { ...params };
+  if (base === RECRUITER_API) {
+    request.history = params.history.slice(-PUBLIC_CHAT_HISTORY_MESSAGES).map(({ role, content }) => ({
+      role,
+      content: Array.from(content).slice(0, PUBLIC_CHAT_HISTORY_MESSAGE_CHARS).join(""),
+    }));
+    const encoder = new TextEncoder();
+    while (request.history.length && encoder.encode(JSON.stringify(request)).length > PUBLIC_CHAT_REQUEST_BYTES) {
+      request.history = request.history.slice(2);
+    }
+  }
+
   const raw = await apiFetch<Dict>("/conversation/reply", {
     method: "POST",
-    body: JSON.stringify({
-      sessionId: params.sessionId,
-      selfId: params.selfId,
-      message: params.message,
-      history: params.history,
-    }),
-  });
+    body: JSON.stringify(request),
+  }, base);
 
-  const historyRaw = getArr(raw, "history");
+  const history = getArr(raw, "history")
+    .map(asObject)
+    .flatMap<ConversationHistoryMessage>((item) => {
+      const role = getStr(item, "role");
+      return role === "user" || role === "assistant" ? [{ role, content: getStr(item, "content") }] : [];
+    });
 
   return {
     sessionId: getStr(raw, "sessionId", "session_id") || params.sessionId,
     selfId: getStr(raw, "selfId", "self_id") || params.selfId,
     branchName: getStr(raw, "branchName", "branch_name"),
     reply: getStr(raw, "reply"),
-    history: historyRaw
-      .map((item) => asObject(item))
-      .filter((item) => {
-        const role = getStr(item, "role");
-        return role === "user" || role === "assistant";
-      })
-      .map((item) => ({
-        role: getStr(item, "role") as "user" | "assistant",
-        content: getStr(item, "content"),
-      })),
+    history: base === RECRUITER_API ? [...params.history, ...history.slice(request.history.length)] : history,
   };
 }
 
