@@ -94,6 +94,23 @@ class InterviewProgressTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_new_interview_uses_the_agreed_greeting_and_restores_it(self) -> None:
+        expected = (
+            "Hello, Alex. I’m here to help you see your choices more clearly. "
+            "I’ll ask a few questions to understand the decision you’re facing, how you think it through, "
+            "and what matters to you. We’ll use that to explore a few possible futures. "
+            "What’s happening in your life right now that brought you to Tomorrow You?"
+        )
+        session = {"sessionId": "greeting-preview"}
+        started = self.client.post("/interview/start", json={**session, "userName": "Alex"})
+        self.assertEqual(started.status_code, 200)
+        self.assertEqual(started.json()["agent_message"], expected)
+
+        resumed = self.client.post("/interview/start", json={**session, "userName": "Guest"})
+        self.assertEqual(resumed.status_code, 200)
+        self.assertEqual(resumed.json()["agent_message"], expected)
+        self.chat.assert_not_called()
+
     def test_latest_answer_and_gap_guide_reply_without_stock_opening(self) -> None:
         question = "Is there a specific job offer or start date the trip could conflict with?"
         self.extract_profile(self.profile, priority_question=question)

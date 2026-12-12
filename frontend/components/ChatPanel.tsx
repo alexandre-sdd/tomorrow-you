@@ -37,7 +37,7 @@ export function ChatPanel({ messages, emptyText, onRetry, retryDisabled }: ChatP
       {messages.length === 0 ? <p className="empty-text">{emptyText}</p> : null}
       {messages.map((message, index) => {
         const isLatestAssistant =
-          message.role === "assistant" && index === messages.length - 1;
+          message.role === "assistant" && index > 0 && index === messages.length - 1;
         const shouldAnimate =
           isLatestAssistant && !animatedIdsRef.current.has(message.id);
 

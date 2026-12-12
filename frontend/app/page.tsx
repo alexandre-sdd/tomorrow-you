@@ -280,8 +280,8 @@ export default function HomePage() {
     setIsPlayingConversationAudio(true);
   };
 
-  const synthesizeAndPlayInterviewReply = async (replyText: string) => {
-    if (!sessionId || !replyText.trim()) {
+  const synthesizeAndPlayInterviewReply = async (replyText: string, interviewSessionId = sessionId) => {
+    if (!interviewSessionId || !replyText.trim()) {
       return;
     }
 
@@ -289,13 +289,15 @@ export default function HomePage() {
     setIsSynthesizingInterview(true);
     try {
       const audioBlob = await synthesizeInterviewAudio({
-        sessionId,
+        sessionId: interviewSessionId,
         text: replyText,
       });
       setLastReplyAudioBlob(audioBlob);
       await playInterviewAudioBlob(audioBlob);
     } catch (err) {
-      setInterviewIssue(requestErrorMessage("Spoken reply unavailable", err));
+      setInterviewIssue(err instanceof DOMException && err.name === "NotAllowedError"
+        ? "Tap the playback button to hear the interviewer."
+        : requestErrorMessage("Spoken reply unavailable", err));
     } finally {
       setIsSynthesizingInterview(false);
     }
@@ -389,6 +391,7 @@ export default function HomePage() {
           return;
         }
       }
+      let greeting = "";
       if (status?.messages.length) {
         setInterviewMessages(status.messages);
         setLastAssistantReplyText([...status.messages].reverse().find((message) => message.role === "assistant")?.content ?? "");
@@ -397,13 +400,15 @@ export default function HomePage() {
         setInterviewBudget(status.budget);
       } else {
         const started = await startInterview(id, params.userName);
-        setInterviewMessages([createMessage("assistant", started.agentMessage)]);
+        greeting = started.agentMessage;
+        setInterviewMessages([createMessage("assistant", greeting)]);
         setProfileCompleteness(started.profileCompleteness);
         setIsReadyForGeneration(started.isReadyForGeneration);
         setInterviewBudget(started.budget);
       }
       setSessionId(id);
       setStep("interview");
+      if (greeting) void synthesizeAndPlayInterviewReply(greeting, id);
     } catch (err) {
       if (err instanceof ApiError && err.limit === "public_sessions") {
         setError("Today’s live interview slots are full. You can still explore the guided demo below.");

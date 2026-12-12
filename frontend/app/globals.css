@@ -322,6 +322,7 @@ button:disabled {
   padding: 22px;
   overflow-y: auto;
   display: grid;
+  align-content: start;
   gap: 14px;
 }
 

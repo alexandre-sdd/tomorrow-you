@@ -212,7 +212,12 @@ def _initialize_interview_session(
         and isinstance(turn.get("content"), str)
     ]
     if not history and not existing_profile:
-        greeting = f"Hello {user_name}! I'm here to get to know you and understand what brought you here today. Tell me—what's going on in your life right now that made you come to Tomorrow You?"
+        greeting = (
+            f"Hello, {user_name}. I’m here to help you see your choices more clearly. "
+            "I’ll ask a few questions to understand the decision you’re facing, how you think it through, "
+            "and what matters to you. We’ll use that to explore a few possible futures. "
+            "What’s happening in your life right now that brought you to Tomorrow You?"
+        )
         history.append({"role": "assistant", "content": greeting})
 
     _INTERVIEW_HISTORIES[session_id] = history

@@ -72,6 +72,7 @@ export function InterviewScreen({
   const mutationBusy = isSending || isCompleting || isVoiceBusy;
   const isBusy = mutationBusy || isRecording || isStartingRecording;
   const recordButtonLabel = isRecording ? "■" : "🎙";
+  const isGreeting = messages.length === 1 && messages[0].role === "assistant";
   const recordButtonTitle = isRecording ? "Release to send recording" : "Hold to talk";
   const voiceStatus = isRecording
     ? `Recording · up to ${MAX_VOICE_CLIP_SECONDS} seconds`
@@ -125,7 +126,7 @@ export function InterviewScreen({
             onClick={onReplayLastAudio}
             disabled={!canReplayLastAudio || isBusy}
           >
-            Play last reply
+            {isGreeting ? "Play greeting" : "Play last reply"}
           </button>
           {voiceStatus ? <p className="voice-status" role="status">{voiceStatus}</p> : null}
         </div>
@@ -163,6 +164,7 @@ export function InterviewScreen({
         placeholder="Type your response..."
         liveCaption={isRecording || (isTranscribing && liveCaption) ? liveCaption : undefined}
         submitLabel={isSending ? "Sending..." : "Send"}
+        clearOnSubmit
         disabled={isBusy || repliesExhausted}
         secondaryActionLabel={recordButtonLabel}
         secondaryActionTitle={recordButtonTitle}

@@ -6,6 +6,7 @@ interface InputBarProps {
   placeholder: string;
   liveCaption?: string;
   submitLabel?: string;
+  clearOnSubmit?: boolean;
   disabled?: boolean;
   secondaryActionLabel?: string;
   secondaryActionTitle?: string;
@@ -22,6 +23,7 @@ export function InputBar({
   placeholder,
   liveCaption,
   submitLabel = "Send",
+  clearOnSubmit = false,
   disabled,
   secondaryActionLabel,
   secondaryActionTitle,
@@ -52,11 +54,12 @@ export function InputBar({
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = value.trim();
-    if (!trimmed || disabled) {
+    if (!trimmed || disabled || liveCaption !== undefined) {
       return;
     }
+    if (clearOnSubmit) setValue("");
     await onSubmit(trimmed);
-    setValue("");
+    if (!clearOnSubmit) setValue("");
   };
 
   return (
