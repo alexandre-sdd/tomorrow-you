@@ -14,12 +14,25 @@ from fastapi.testclient import TestClient
 
 from backend.engines import conversation_memory
 from backend.engines.context_resolver import ContextResolver
+from backend.engines.mistral_client import MistralChatConfig
 from backend.engines.prompt_composer import ChatMessage, PromptComposer
+from backend.engines.text_generation import create_text_chat_client
 from backend.models.schemas import SelfCard, UserProfile
 from backend.routers import conversation, future_self
 
 
 class ConversationPromptTests(unittest.TestCase):
+    def test_openai_persona_reply_has_room_to_finish(self) -> None:
+        settings = SimpleNamespace(
+            text_generation_provider="openai", openai_api_key="test-key",
+            openai_model="test-interview", openai_persona_model="test-persona",
+        )
+        config = MistralChatConfig(max_tokens=220)
+        persona = create_text_chat_client(settings, config, persona=True)
+        interview = create_text_chat_client(settings, config)
+        self.assertEqual(persona.config.max_tokens, 480)
+        self.assertEqual(interview.config.max_tokens, 220)
+
     def test_prompt_preserves_branch_history_and_reads_both_profile_formats(self) -> None:
         profile = UserProfile(
             id="fictional-user",
