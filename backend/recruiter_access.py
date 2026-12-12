@@ -176,8 +176,12 @@ class RecruiterStore:
             db.execute("BEGIN IMMEDIATE")
             count = db.execute("SELECT count(*) FROM recruiter_claims WHERE code = ?", (code,)).fetchone()[0]
             if count >= limit:
-                detail = "The demo has reached today's session limit. Try again tomorrow." if code.startswith("public:") else "This invite has reached its session limit."
-                raise HTTPException(429, detail)
+                if code.startswith("public:"):
+                    raise HTTPException(
+                        429, "Today's live interview slots are full.",
+                        headers={"x-demo-limit": "public_sessions"},
+                    )
+                raise HTTPException(429, "This invite has reached its session limit.")
             db.execute("INSERT INTO recruiter_claims (token, code, session) VALUES (?, ?, ?)", (token, code, session))
 
     def interview_budget(self, token: str) -> dict[str, int]:
@@ -316,13 +320,17 @@ class RecruiterAccess:
                 raise HTTPException(403, "The online demo is currently unavailable.")
             token = request.cookies.get(COOKIE, "")
             hashed_token = _digest(token) if CODE_PATTERN.fullmatch(token) else ""
-            session = None
-            if hashed_token and invite_open:
-                session = await run_in_threadpool(self.store.session, hashed_token, self.code)
+            invite_session = (
+                await run_in_threadpool(self.store.session, hashed_token, self.code)
+                if hashed_token and invite_open else None
+            )
+            session = invite_session
             if hashed_token and self.public_limit and not session:
                 session = await run_in_threadpool(self.store.session, hashed_token, public_key)
             if route == "/access":
-                response = await self.access(request, session, invite_open, public_key, (public_day + 1) * 86400)
+                response = await self.access(
+                    request, session, invite_session, invite_open, public_key, (public_day + 1) * 86400,
+                )
                 await response(scope, receive, no_store)
             elif not session:
                 raise HTTPException(403, "Start a session from the Tomorrow You homepage.")
@@ -334,11 +342,13 @@ class RecruiterAccess:
             await JSONResponse({"detail": "Recruiter access is temporarily unavailable."}, 503)(scope, receive, no_store)
 
     async def access(
-        self, request: Request, session: str | None, invite_open: bool,
+        self, request: Request, session: str | None, invite_session: str | None, invite_open: bool,
         public_key: str, public_expires_at: int,
     ) -> JSONResponse:
-        if request.method == "GET" and session:
-            return JSONResponse({"sessionId": session})
+        if request.method == "GET":
+            requested_session = invite_session if request.query_params.get("invite") == "1" else session
+            if requested_session:
+                return JSONResponse({"sessionId": requested_session})
         if request.method != "POST":
             raise HTTPException(403, "Enter a recruiter invite code to continue.")
         payload = await self.json_body(request, 512)
@@ -351,14 +361,15 @@ class RecruiterAccess:
                 or not hmac.compare_digest(_digest(code), self.code)
             ):
                 raise HTTPException(403, "That invite code is invalid or has expired.")
+            if invite_session:
+                return JSONResponse({"sessionId": invite_session})
             budget_key, limit, expiry = self.code, self.session_limit, self.expires_at
         else:
             if not self.public_limit:
                 raise HTTPException(403, "Public sessions are currently unavailable.")
+            if session and payload.get("newSession") is not True:
+                return JSONResponse({"sessionId": session})
             budget_key, limit, expiry = public_key, self.public_limit, public_expires_at
-        start_new_public_session = "code" not in payload and payload.get("newSession") is True
-        if session and not start_new_public_session:
-            return JSONResponse({"sessionId": session})
         token = secrets.token_urlsafe(32)
         session = f"recruiter_{secrets.token_hex(16)}"
         await run_in_threadpool(self.store.claim, _digest(token), budget_key, session, limit)

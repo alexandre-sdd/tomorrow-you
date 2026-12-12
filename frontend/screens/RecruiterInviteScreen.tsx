@@ -17,7 +17,7 @@ export function RecruiterInviteScreen({ initialCode, onSession }: RecruiterInvit
   useEffect(() => {
     if (initialCode) return;
     let mounted = true;
-    void getRecruiterSession().then(({ sessionId }) => {
+    void getRecruiterSession(true).then(({ sessionId }) => {
       if (mounted) onSession(sessionId);
     }).catch(() => {});
     return () => { mounted = false; };
@@ -60,6 +60,7 @@ export function RecruiterInviteScreen({ initialCode, onSession }: RecruiterInvit
           {isSubmitting ? "Opening…" : "Open invite"}
         </button>
       </form>
+      <p className="hero-demo-link"><a href="#demo">Explore the guided demo</a></p>
     </section>
   );
 }

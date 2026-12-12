@@ -178,6 +178,7 @@ export function PublicDemoScreen() {
           onClick={() => { resetReply(); setPriority(null); setHorizon(null); setFuture(null); }}>
           Restart demo
         </button>
+        <a href="#">Back to live interviews</a>
       </div>
     </section>
   );

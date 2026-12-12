@@ -155,8 +155,8 @@ async function apiFetch<T>(
   return data as T;
 }
 
-export function getRecruiterSession(): Promise<{ sessionId: string }> {
-  return apiFetch("/access", undefined, RECRUITER_API);
+export function getRecruiterSession(inviteOnly = false): Promise<{ sessionId: string }> {
+  return apiFetch(inviteOnly ? "/access?invite=1" : "/access", undefined, RECRUITER_API);
 }
 
 export function openPublicDemo(): Promise<{ sessionId: string }> {
@@ -271,9 +271,13 @@ export interface PipelineStatusResponse {
   phase: string;
   status: string | null;
   availableActions: string[];
+  userProfile: UserProfile | null;
+  currentSelf: SelfCard | null;
+  futureSelves: SelfCard[];
   futureSelvesCount: number;
   explorationDepth: number;
   conversationBranches: Array<{ self_id: string; name: string; depth: number }>;
+  conversationHistories: Record<string, ConversationHistoryMessage[]>;
 }
 
 export type ConversationHistoryMessage = {
@@ -534,12 +538,17 @@ export async function startExploration(
 
 export async function getPipelineStatus(sessionId: string): Promise<PipelineStatusResponse> {
   const raw = await apiFetch<Dict>(`/pipeline/status/${encodeURIComponent(sessionId)}`);
+  const userProfile = raw.userProfile ?? raw.user_profile;
+  const currentSelf = raw.currentSelf ?? raw.current_self;
 
   return {
     sessionId: getStr(raw, "sessionId", "session_id") || sessionId,
     phase: getStr(raw, "phase"),
     status: getStr(raw, "status") || null,
     availableActions: getArr(raw, "availableActions", "available_actions") as string[],
+    userProfile: userProfile ? normalizeUserProfile(userProfile) : null,
+    currentSelf: currentSelf ? normalizeSelfCard(currentSelf) : null,
+    futureSelves: getArr(raw, "futureSelves", "future_selves").map(normalizeSelfCard),
     futureSelvesCount: getNum(raw, "futureSelvesCount", "future_selves_count"),
     explorationDepth: getNum(raw, "explorationDepth", "exploration_depth"),
     conversationBranches: getArr(raw, "conversationBranches", "conversation_branches") as Array<{
@@ -547,6 +556,8 @@ export async function getPipelineStatus(sessionId: string): Promise<PipelineStat
       name: string;
       depth: number;
     }>,
+    conversationHistories: asObject(raw.conversationHistories ?? raw.conversation_histories) as
+      Record<string, ConversationHistoryMessage[]>,
   };
 }
 

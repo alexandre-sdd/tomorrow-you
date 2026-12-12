@@ -169,6 +169,20 @@ textarea {
   gap: 12px;
 }
 
+.hero-demo-link {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 20px;
+  margin: 18px 0 0;
+}
+
+.hero-demo-link a,
+.demo-actions a {
+  color: var(--text);
+  text-underline-offset: 3px;
+}
+
 .hero-form label {
   display: grid;
   gap: 6px;

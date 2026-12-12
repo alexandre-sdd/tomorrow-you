@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from backend.models.schemas import SelfCard, UserProfile
 from backend.recruiter_access import RecruiterAccess
-from backend.routers import onboarding
+from backend.routers import onboarding, pipeline
 
 
 class InterviewProgressTests(unittest.TestCase):
@@ -43,6 +43,8 @@ class InterviewProgressTests(unittest.TestCase):
 
         app = self.app = FastAPI()
         app.include_router(onboarding.router)
+        app.include_router(pipeline.router)
+        app.dependency_overrides[pipeline.get_settings] = lambda: SimpleNamespace(storage_root=str(directory))
         self.client = self.enterContext(TestClient(app))
         self.session = {"sessionId": "interview-progress"}
         self.assertEqual(self.client.post("/interview/start", json=self.session).status_code, 200)
@@ -302,6 +304,61 @@ class InterviewProgressTests(unittest.TestCase):
         self.assertEqual(reused.status_code, 409)
         status = browser.get(base + "/interview/status", params={"session_id": session["sessionId"]})
         self.assertEqual(len(status.json()["messages"]), 3)
+
+    def test_saved_exploration_can_be_reopened_after_write_budget_is_used(self) -> None:
+        base = "/recruiter-api"
+        browser = self.public_browser()
+        session = browser.post(base + "/access", json={}).json()
+        session_id = session["sessionId"]
+        self.assertEqual(browser.post(base + "/interview/start", json={**session, "userName": "Traveler"}).status_code, 200)
+
+        current = SelfCard(
+            id="current", type="current", name="Current self", optimization_goal="Time",
+            tone_of_voice="Calm", worldview="Curious", core_belief="Consider options", trade_off="Time",
+            visual_style={"primary_color": "#ffffff", "accent_color": "#000000", "mood": "calm", "glow_intensity": 0},
+        )
+        root = current.model_copy(update={"id": "root", "type": "future", "depth_level": 1, "children_ids": ["child"]})
+        child = root.model_copy(update={"id": "child", "depth_level": 2, "parent_self_id": root.id, "children_ids": []})
+        directory = self.directory / session_id
+        session_file = directory / "session.json"
+        saved = json.loads(session_file.read_text())
+        saved.update(
+            status="selection",
+            userProfile=self.profile.model_dump(mode="json"),
+            currentSelf=current.model_dump(mode="json"),
+            futureSelvesFull={card.id: card.model_dump(by_alias=True) for card in (root, child)},
+        )
+        session_file.write_text(json.dumps(saved))
+        (directory / "transcript.json").write_text(json.dumps([
+            {"phase": "conversation", "selfId": child.id, "role": "user", "content": "How did it go?"},
+            {"phase": "conversation", "selfId": child.id, "role": "assistant", "content": "I found a mentor."},
+            {"phase": "conversation", "selfId": child.id, "role": "memory", "content": "Private branch note"},
+        ]))
+
+        with patch.object(onboarding, "CurrentSelfAutoGeneratorEngine") as generator, patch(
+            "backend.engines.pipeline_orchestrator.generate_future_selves", new_callable=AsyncMock,
+        ) as generate_futures:
+            for _ in range(2):
+                completed = browser.post(base + "/interview/complete", json=session)
+                self.assertEqual(completed.json()["currentSelf"]["id"], current.id)
+                explored = browser.post(base + "/pipeline/start-exploration", json=session)
+                self.assertEqual([card["id"] for card in explored.json()["futureSelves"]], [root.id])
+            self.assertEqual(browser.post(base + "/interview/complete", json=session).status_code, 429)
+            self.assertEqual(browser.post(base + "/pipeline/start-exploration", json=session).status_code, 429)
+            generator.assert_not_called()
+            generate_futures.assert_not_called()
+
+        restored = browser.get(base + f"/pipeline/status/{session_id}")
+        self.assertEqual(restored.status_code, 200, restored.text)
+        data = restored.json()
+        self.assertEqual(data["phase"], "selection")
+        self.assertEqual(data["userProfile"]["currentDilemma"], self.profile.current_dilemma)
+        self.assertEqual([card["id"] for card in data["futureSelves"]], [root.id, child.id])
+        self.assertEqual(data["conversationHistories"][child.id], [
+            {"role": "user", "content": "How did it go?"},
+            {"role": "assistant", "content": "I found a mentor."},
+        ])
+        self.assertEqual(json.loads(session_file.read_text()), saved)
 
 
     def test_reply_limit_below_fifty_leaves_progress_available(self) -> None:

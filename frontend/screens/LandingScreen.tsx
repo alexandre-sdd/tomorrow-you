@@ -68,7 +68,7 @@ export function LandingScreen({ isLoading, isPrivate, recruiterSession, onBegin 
           />
         </label>
         <button type="submit" disabled={isLoading || (isPrivate && !sessionId.trim())}>
-          {isLoading ? "Starting..." : resumeSession ? "Start a new interview" : "Begin your journey"}
+          {isLoading ? "Starting…" : resumeSession ? "Start a new interview" : "Start live interview"}
         </button>
         {isPublicEntry && resumeSession ? (
           <button
@@ -81,6 +81,12 @@ export function LandingScreen({ isLoading, isPrivate, recruiterSession, onBegin 
           </button>
         ) : null}
       </form>
+      {!isPrivate ? (
+        <div className="hero-demo-link">
+          <a href="#demo">Explore the guided demo</a>
+          {isPublicEntry ? <a href="#invite">Use an invite code</a> : null}
+        </div>
+      ) : null}
     </section>
   );
 }

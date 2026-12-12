@@ -999,6 +999,15 @@ async def complete_interview(request: InterviewCompleteRequest) -> InterviewComp
     
     profile = UserProfile(**profile_dict)
 
+    if saved_self := session_data.get("currentSelf"):
+        return InterviewCompleteResponse(
+            session_id=request.session_id,
+            user_profile=profile,
+            current_self=SelfCard.model_validate(saved_self),
+            ready_for_future_generation=True,
+            message="Onboarding complete! Ready to explore your future selves.",
+        )
+
     completeness, _ = interview_profile_progress(profile)
     if completeness < INTERVIEW_COMPLETION_THRESHOLD:
         raise HTTPException(

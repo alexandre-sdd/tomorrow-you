@@ -347,6 +347,21 @@ export default function HomePage() {
     setConversationVoiceIssue("");
   }, [activeSelfId]);
 
+  const showExploration = (
+    profile: UserProfile,
+    self: SelfCard,
+    selves: SelfCard[],
+    histories: Record<string, ConversationHistoryMessage[]> = {},
+  ) => {
+    setUserProfile(profile);
+    setCurrentSelf(self);
+    setFutureSelves(selves);
+    setActiveSelfId(null);
+    setHistoriesBySelf(histories);
+    setInfo("");
+    setStep("profile");
+  };
+
   const handleStart = async (params: { sessionId?: string; userName: string }) => {
     setError("");
     setInfo("");
@@ -365,6 +380,15 @@ export default function HomePage() {
         if (err instanceof ApiError && err.status === 404) return null;
         throw err;
       });
+      if (status) {
+        const saved = await getPipelineStatus(id);
+        if (saved.userProfile && saved.currentSelf && saved.futureSelves.length) {
+          setSessionId(id);
+          setPipelineStatus(saved);
+          showExploration(saved.userProfile, saved.currentSelf, saved.futureSelves, saved.conversationHistories);
+          return;
+        }
+      }
       if (status?.messages.length) {
         setInterviewMessages(status.messages);
         setLastAssistantReplyText([...status.messages].reverse().find((message) => message.role === "assistant")?.content ?? "");
@@ -381,7 +405,11 @@ export default function HomePage() {
       setSessionId(id);
       setStep("interview");
     } catch (err) {
-      withError("Could not start interview", err);
+      if (err instanceof ApiError && err.limit === "public_sessions") {
+        setError("Today’s live interview slots are full. You can still explore the guided demo below.");
+      } else {
+        withError("Could not start interview", err);
+      }
     } finally {
       setIsStarting(false);
     }
@@ -635,29 +663,27 @@ export default function HomePage() {
     setIsCompletingOnboarding(true);
 
     try {
-      const completed = await completeInterview(sessionId);
-      setUserProfile(completed.userProfile);
-      setCurrentSelf(completed.currentSelf);
-
-      setInfo("Current self generated. Creating future selves...");
-      const exploration = await startExploration(sessionId, 3);
-      const selves = exploration.futureSelves;
-
-      setFutureSelves(selves);
-      setActiveSelfId(null);
-
-      const nextHistories: Record<string, ConversationHistoryMessage[]> = {};
-      for (const selfCard of selves) {
-        nextHistories[selfCard.id] = [];
+      const saved = await getPipelineStatus(sessionId);
+      if (saved.userProfile && saved.currentSelf && saved.futureSelves.length) {
+        setPipelineStatus(saved);
+        showExploration(saved.userProfile, saved.currentSelf, saved.futureSelves, saved.conversationHistories);
+        return;
       }
-      setHistoriesBySelf(nextHistories);
 
-      const status = await getPipelineStatus(sessionId);
-      setPipelineStatus(status);
-
-      setInfo("");
-      setStep("profile");
+      if (!saved.userProfile || !saved.currentSelf) {
+        setInfo("Creating your profile…");
+      }
+      const completed = saved.userProfile && saved.currentSelf
+        ? { userProfile: saved.userProfile, currentSelf: saved.currentSelf }
+        : await completeInterview(sessionId);
+      setInfo("Creating your future selves…");
+      const exploration = await startExploration(sessionId, 3);
+      showExploration(completed.userProfile, completed.currentSelf, exploration.futureSelves);
+      if (isPrivate) {
+        void getPipelineStatus(sessionId).then(setPipelineStatus).catch(() => {});
+      }
     } catch (err) {
+      setInfo("");
       withError("Could not complete onboarding", err);
     } finally {
       setIsCompletingOnboarding(false);
@@ -914,7 +940,7 @@ export default function HomePage() {
         {isPrivate && sessionId ? <p className="session-chip">Session {sessionId}</p> : null}
       </div>
 
-      {error ? <div className="banner error-banner">{error}</div> : null}
+      {error ? <div className="banner error-banner" role="alert">{error}</div> : null}
       {info && step === "interview" ? <div className="banner info-banner">{info}</div> : null}
 
       {isPrivate && pipelineStatus ? (

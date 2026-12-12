@@ -25,7 +25,7 @@ from backend.engines.pipeline_orchestrator import (
     PipelineOrchestrator,
     PipelineOrchestratorError,
 )
-from backend.models.schemas import BranchDecision, SelfCard, UserProfile
+from backend.models.schemas import BranchDecision, ConversationMessage, SelfCard, UserProfile
 
 router = APIRouter(prefix="/pipeline", tags=["pipeline"])
 
@@ -109,9 +109,12 @@ class PipelineStatusResponse(BaseModel):
     status: str | None
     available_actions: list[str]
     current_self: dict | None
+    user_profile: UserProfile | None
+    future_selves: list[SelfCard]
     future_selves_count: int
     exploration_depth: int
     conversation_branches: list[dict]
+    conversation_histories: dict[str, list[ConversationMessage]]
 
 
 # ---------------------------------------------------------------------------
@@ -166,14 +169,12 @@ async def start_exploration(
     settings: Settings = Depends(get_settings),
 ) -> InitializeExplorationResponse:
     """
-    Generate root-level future selves and initialize memory tree.
+    Return saved root future selves or generate them and initialize the memory tree.
 
     Creates 2-5 contrasting future selves from CurrentSelf and UserProfile,
     sets up memory branch structure, and transitions to selection phase.
 
-    Requirements:
-    - CurrentSelf must exist (onboarding complete)
-    - Future selves not already generated
+    CurrentSelf must exist (onboarding complete).
 
     Use /conversation/reply to start conversing with a chosen future self.
     """

@@ -84,7 +84,9 @@ class RecruiterAccessTest(unittest.TestCase):
         session = first.json()["sessionId"]
         self.assertEqual(public.post(route, json={}).json()["sessionId"], session)
         restarted = self.browser(PUBLIC_DEMO_DAILY_SESSIONS="1")
-        self.assertEqual(restarted.post(route, json={}).status_code, 429)
+        full = restarted.post(route, json={})
+        self.assertEqual(full.status_code, 429)
+        self.assertEqual(full.headers["x-demo-limit"], "public_sessions")
         self.assertNotEqual(session, self.redeem(restarted))
         response = public.post("/recruiter-api/interview/start", json={
             "sessionId": session,
@@ -109,6 +111,18 @@ class RecruiterAccessTest(unittest.TestCase):
         rejected = browser.post(access, json={"newSession": True})
         self.assertEqual(rejected.status_code, 429)
         self.assertEqual(browser.get(access).json()["sessionId"], second)
+
+    def test_invite_can_open_live_session_in_browser_with_a_public_session(self):
+        browser = self.browser(PUBLIC_DEMO_DAILY_SESSIONS="1")
+        access = "/recruiter-api/access"
+        public = browser.post(access, json={}).json()["sessionId"]
+        self.assertEqual(browser.post(access, json={"newSession": True}).status_code, 429)
+        self.assertEqual(browser.get(access, params={"invite": "1"}).status_code, 403)
+
+        invite = self.redeem(browser)
+        self.assertNotEqual(invite, public)
+        self.assertEqual(browser.get(access, params={"invite": "1"}).json()["sessionId"], invite)
+        self.assertEqual(browser.post(access, json={"code": self.code}).json()["sessionId"], invite)
 
     def test_budget_survives_restarts_and_counts_attempts(self):
         browser = self.browser()

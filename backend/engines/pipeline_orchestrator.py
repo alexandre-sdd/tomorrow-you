@@ -23,7 +23,7 @@ from backend.engines.current_self_auto_generator import (
     CurrentSelfAutoGeneratorEngine,
     CurrentSelfGenerationContext,
 )
-from backend.models.schemas import GenerateFutureSelvesRequest, SelfCard, UserProfile
+from backend.models.schemas import ConversationMessage, GenerateFutureSelvesRequest, SelfCard, UserProfile
 from backend.routers.future_self import generate_future_selves
 
 
@@ -131,6 +131,12 @@ class PipelineOrchestrator:
             return []
         with open(path) as f:
             return json.load(f)
+
+    def _saved_future_selves(self, session_data: dict[str, Any]) -> dict[str, SelfCard]:
+        cards = (session_data.get("futureSelvesFull") or {}).values()
+        if not cards:
+            cards = session_data.get("futureSelfOptions") or []
+        return {card.id: card for card in map(SelfCard.model_validate, cards)}
 
     def _persist_avatar_urls(self, session_id: str, cards: list[SelfCard]) -> None:
         """Write generated avatar_urls back into the saved session for the given cards."""
@@ -276,7 +282,7 @@ class PipelineOrchestrator:
         num_futures: int = 3,
     ) -> list[SelfCard]:
         """
-        Generate root-level future selves and initialize memory tree.
+        Return saved root future selves or generate them and initialize the memory tree.
 
         Creates 2-3 contrasting future selves from CurrentSelf and UserProfile,
         sets up memory branches, and transitions to selection phase.
@@ -289,7 +295,7 @@ class PipelineOrchestrator:
             List of generated root-level SelfCards
 
         Raises:
-            InvalidStateError: If CurrentSelf not present or futures already generated
+            InvalidStateError: If CurrentSelf is missing
             PipelineOrchestratorError: If generation fails
         """
         session_data = self._load_session(session_id)
@@ -297,10 +303,12 @@ class PipelineOrchestrator:
             raise InvalidStateError(
                 f"Session {session_id} has no CurrentSelf. Complete onboarding first."
             )
-        if session_data.get("futureSelvesFull"):
-            raise InvalidStateError(
-                f"Session {session_id} already has future selves. Use branch_from_conversation for deeper exploration."
-            )
+        roots = [
+            card for card in self._saved_future_selves(session_data).values()
+            if card.parent_self_id is None
+        ]
+        if roots:
+            return roots
 
         try:
             response = await generate_future_selves(
@@ -403,38 +411,33 @@ class PipelineOrchestrator:
 
         phase = session_data.get("status", "onboarding")
         current_self = session_data.get("currentSelf")
-        future_selves_full = session_data.get("futureSelvesFull", {})
+        future_selves = self._saved_future_selves(session_data)
         transcript = self._load_transcript(session_id)
+        histories: dict[str, list[ConversationMessage]] = {}
+        for entry in transcript:
+            self_id = entry.get("selfId")
+            if entry.get("phase") != "conversation" or self_id not in future_selves:
+                continue
+            role, content = entry.get("role"), entry.get("content")
+            if role in ("user", "assistant") and isinstance(content, str):
+                histories.setdefault(self_id, []).append(ConversationMessage(role=role, content=content))
 
         # Determine available actions
         available_actions = []
-        selves_with_conversation: set[str] = set()
 
         if not current_self:
             available_actions.append("complete_onboarding")
-        elif not future_selves_full:
+        elif not future_selves:
             available_actions.append("initialize_exploration")
         else:
             available_actions.append("start_conversation")
-            
-            # Check which selves have conversation history
-            for entry in transcript:
-                if entry.get("phase") == "conversation" and entry.get("selfId"):
-                    selves_with_conversation.add(entry["selfId"])
-
-            if selves_with_conversation:
+            if histories:
                 available_actions.append("branch_from_conversation")
 
-        # Get selves with conversation for branching opportunities
-        conversation_branches = []
-        for self_id in selves_with_conversation:
-            if self_id in future_selves_full:
-                self_card = SelfCard(**future_selves_full[self_id])
-                conversation_branches.append({
-                    "self_id": self_id,
-                    "name": self_card.name,
-                    "depth": self_card.depth_level,
-                })
+        conversation_branches = [
+            {"self_id": card.id, "name": card.name, "depth": card.depth_level}
+            for card in future_selves.values() if card.id in histories
+        ]
 
         return {
             "session_id": session_id,
@@ -442,10 +445,10 @@ class PipelineOrchestrator:
             "status": session_data.get("status"),
             "available_actions": available_actions,
             "current_self": current_self,
-            "future_selves_count": len(future_selves_full),
-            "exploration_depth": max(
-                (SelfCard(**s).depth_level for s in future_selves_full.values()),
-                default=0
-            ),
+            "user_profile": session_data.get("userProfile"),
+            "future_selves": list(future_selves.values()),
+            "future_selves_count": len(future_selves),
+            "exploration_depth": max((card.depth_level for card in future_selves.values()), default=0),
             "conversation_branches": conversation_branches,
+            "conversation_histories": histories,
         }
