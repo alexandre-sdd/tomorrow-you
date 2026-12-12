@@ -158,6 +158,6 @@ proxies `/api/*` to FastAPI. The service health check uses `/api/health`.
    verify one fictional voice session through transcription, profile generation,
    future selves, speech playback and a follow-up branch.
 
-Session files persist on the volume. The interview also uses an in-memory
-cache, so a restart can reset context for an interview in progress. Use a
+Session files persist on the volume. The interview restores saved
+messages and profile progress after a restart. Use a
 fictional scenario when verifying the demo.

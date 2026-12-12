@@ -165,17 +165,20 @@ _INTERVIEW_SIGNALS_SCHEMA = {
         "reframe_note": {"type": "string"},
         "already_captured": {"type": "array", "items": {"type": "string"}},
         "priority_question": {"type": "string"},
+        "answered_topics": {"type": "array", "items": {"type": "string"}},
+        "declined_topics": {"type": "array", "items": {"type": "string"}},
+        "answer_kind": {"type": "string", "enum": ["substantive", "declined", "question", "filler"]},
     },
     "additionalProperties": False,
 }
 
-_OPENAI_PROFILE_RESPONSE_FORMAT = deepcopy(PROFILE_EXTRACTION_RESPONSE_FORMAT)
-_openai_profile_schema = _OPENAI_PROFILE_RESPONSE_FORMAT["json_schema"]["schema"]
-_openai_profile_schema["properties"]["signals"] = {
+_PROFILE_RESPONSE_FORMAT_WITH_SIGNALS = deepcopy(PROFILE_EXTRACTION_RESPONSE_FORMAT)
+_profile_schema_with_signals = _PROFILE_RESPONSE_FORMAT_WITH_SIGNALS["json_schema"]["schema"]
+_profile_schema_with_signals["properties"]["signals"] = {
     **_INTERVIEW_SIGNALS_SCHEMA,
     "required": list(_INTERVIEW_SIGNALS_SCHEMA["properties"]),
 }
-_openai_profile_schema["required"].append("signals")
+_profile_schema_with_signals["required"].append("signals")
 
 
 @cache
@@ -199,6 +202,7 @@ class ExtractionContext:
     session_id: str
     transcript_history: list[dict[str, str]]  # [{role, content}, ...]
     current_profile: UserProfile | None = None
+    interview_topics: tuple[str, ...] = ()
 
 
 @dataclass
@@ -219,6 +223,39 @@ class ExtractionResult:
             "extracted_fields": self.extracted_fields,
             "is_ready_for_current_self_gen": self.is_ready_for_current_self_gen,
         }
+
+
+INTERVIEW_COMPLETION_THRESHOLD = 0.5
+
+
+def interview_profile_progress(profile: UserProfile | None) -> tuple[float, dict[str, bool]]:
+    """Use the existing interview completion criteria for progress everywhere."""
+    if profile is None:
+        return 0.0, {}
+
+    scored_fields = {
+        "core_values": bool(profile.core_values),
+        "fears": bool(profile.fears),
+        "hidden_tensions": bool(profile.hidden_tensions),
+        "decision_style": bool(profile.decision_style),
+        "self_narrative": bool(profile.self_narrative),
+        "current_dilemma": bool(profile.current_dilemma),
+        "job_title": bool(profile.career.job_title),
+        "career_goal": bool(profile.career.career_goal),
+        "income_level": bool(profile.financial.income_level),
+        "money_mindset": bool(profile.financial.money_mindset),
+        "relationships": bool(profile.personal.relationships),
+        "hobbies": bool(profile.personal.hobbies),
+        "personal_values": bool(profile.personal.personal_values),
+        "physical_health": bool(profile.health.physical_health),
+        "mental_health": bool(profile.health.mental_health),
+        "current_location": bool(profile.life_situation.current_location),
+        "life_stage": bool(profile.life_situation.life_stage),
+    }
+    return sum(scored_fields.values()) / 20, {
+        **scored_fields,
+        "industry": bool(profile.career.industry),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +296,7 @@ class ProfileExtractorEngine:
             raw_json = await complete_openai_json(
                 self.settings,
                 prompt,
-                _OPENAI_PROFILE_RESPONSE_FORMAT,
+                _PROFILE_RESPONSE_FORMAT_WITH_SIGNALS,
                 max_tokens=2400,
                 system_prompt=_load_profile_extraction_system_prompt(),
             )
@@ -275,26 +312,23 @@ class ProfileExtractorEngine:
             response = await self.client.agents.complete_async(
                 agent_id=self.settings.mistral_agent_id_profile_extraction,
                 messages=[{"role": "user", "content": prompt}],
-                response_format=PROFILE_EXTRACTION_RESPONSE_FORMAT,  # pyright: ignore
+                response_format=_PROFILE_RESPONSE_FORMAT_WITH_SIGNALS,  # pyright: ignore
             )
 
             raw_json = response.choices[0].message.content
         if not raw_json:
             raise ValueError("Text provider returned empty profile extraction")
         
-        interview_signals = {}
-        # Parse and validate
         try:
-            if self.settings.text_generation_provider == "openai":
-                data = json.loads(raw_json)
-                interview_signals = data.pop("signals")
-                for section in data.values():
-                    if isinstance(section, dict):
-                        for key in [key for key, value in section.items() if value is None]:
-                            del section[key]
-                extracted_data = RawExtractedProfileData.model_validate(data)
-            else:
-                extracted_data = RawExtractedProfileData.model_validate_json(raw_json)  # pyright: ignore
+            data = json.loads(raw_json)
+            interview_signals = data.pop("signals", {})
+            if not isinstance(interview_signals, dict):
+                raise ValueError("Interview signals must be an object")
+            for section in data.values():
+                if isinstance(section, dict):
+                    for key in [key for key, value in section.items() if value is None]:
+                        del section[key]
+            extracted_data = RawExtractedProfileData.model_validate(data)
         except Exception as exc:
             raise ValueError(
                 f"Profile extraction schema validation failed: {exc}\n"
@@ -305,8 +339,7 @@ class ProfileExtractorEngine:
         merged_profile = self._merge_profiles(ctx.current_profile, extracted_data)
         
         # Calculate completeness and readiness
-        completeness = self._calculate_completeness(merged_profile)
-        extracted_fields = self._build_extracted_fields(merged_profile)
+        completeness, extracted_fields = interview_profile_progress(merged_profile)
         is_ready = self._check_readiness_for_current_self_gen(merged_profile)
         
         return ExtractionResult(
@@ -332,6 +365,7 @@ class ProfileExtractorEngine:
             else ""
         )
         
+        topics = ", ".join(ctx.interview_topics)
         return f"""\
 As a profile extraction specialist, analyze the interview transcript below and extract/refine the user's profile across six life dimensions.
 
@@ -344,7 +378,10 @@ Guidelines:
 2. Rate confidence 0-1 for each section (0=not mentioned, 1=explicitly stated and detailed)
 3. Surface contradictions in hidden_tensions
 4. Only mark dilemma_confidence >= 0.8 when the user has explicitly named the core decision
-5. Preserve any data that remains relevant from previous extractions
+5. Preserve any data that remains relevant from previous extractions. Use user answers as evidence. An interviewer question or interpretation does not establish a fact.
+6. When the schema asks for interview signals, suggest one unanswered question that would materially change the scenarios. Prefer concrete constraints, deadlines, or commitments once the dilemma is clear.
+7. Use these exact topic IDs for answered_topics and declined_topics: {topics}. Mark a topic as answered when the user rules out a possibility, such as saying there is no fixed job offer or deadline. Mark refusals as declined and skip both kinds of settled topics in your suggested question.
+8. Classify the latest user message. Use "substantive" when they give any new decision context. Use "declined", "question", or "filler" when they only decline, ask what is missing, or provide no decision context. Those messages do not add profile evidence.
 
 Return a complete profile extraction in JSON format with all fields populated (use empty values if not mentioned).
 """
@@ -444,84 +481,6 @@ Return a complete profile extraction in JSON format with all fields populated (u
         )
         
         return merged
-
-    def _calculate_completeness(self, profile: UserProfile) -> float:
-        """Calculate profile completeness as 0-1 score."""
-        total_fields = 25  # Approximate count of extractable fields
-        filled_fields = 0
-        
-        # Core required fields
-        if profile.core_values:
-            filled_fields += 1
-        if profile.fears:
-            filled_fields += 1
-        if profile.hidden_tensions:
-            filled_fields += 1
-        if profile.decision_style:
-            filled_fields += 1
-        if profile.self_narrative:
-            filled_fields += 1
-        if profile.current_dilemma:
-            filled_fields += 1
-        
-        # Career
-        if profile.career.job_title:
-            filled_fields += 1
-        if profile.career.industry:
-            filled_fields += 1
-        if profile.career.career_goal:
-            filled_fields += 1
-        
-        # Financial
-        if profile.financial.income_level:
-            filled_fields += 1
-        if profile.financial.money_mindset:
-            filled_fields += 1
-        
-        # Personal
-        if profile.personal.relationships:
-            filled_fields += 1
-        if profile.personal.hobbies:
-            filled_fields += 1
-        if profile.personal.personal_values:
-            filled_fields += 1
-        
-        # Health
-        if profile.health.physical_health:
-            filled_fields += 1
-        if profile.health.mental_health:
-            filled_fields += 1
-        
-        # Life situation
-        if profile.life_situation.current_location:
-            filled_fields += 1
-        if profile.life_situation.life_stage:
-            filled_fields += 1
-        
-        return min(1.0, filled_fields / total_fields)
-
-    def _build_extracted_fields(self, profile: UserProfile) -> dict[str, bool]:
-        """Build extracted_fields dict for UI feedback."""
-        return {
-            "core_values": bool(profile.core_values),
-            "fears": bool(profile.fears),
-            "hidden_tensions": bool(profile.hidden_tensions),
-            "decision_style": bool(profile.decision_style),
-            "self_narrative": bool(profile.self_narrative),
-            "current_dilemma": bool(profile.current_dilemma),
-            "job_title": bool(profile.career.job_title),
-            "industry": bool(profile.career.industry),
-            "career_goal": bool(profile.career.career_goal),
-            "income_level": bool(profile.financial.income_level),
-            "money_mindset": bool(profile.financial.money_mindset),
-            "relationships": bool(profile.personal.relationships),
-            "hobbies": bool(profile.personal.hobbies),
-            "personal_values": bool(profile.personal.personal_values),
-            "physical_health": bool(profile.health.physical_health),
-            "mental_health": bool(profile.health.mental_health),
-            "current_location": bool(profile.life_situation.current_location),
-            "life_stage": bool(profile.life_situation.life_stage),
-        }
 
     def _check_readiness_for_current_self_gen(self, profile: UserProfile) -> bool:
         """

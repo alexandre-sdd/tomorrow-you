@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import {
+  ApiError,
   branchConversation,
   completeInterview,
   getInterviewStatus,
@@ -17,6 +18,7 @@ import {
   transcribeConversationAudio,
   transcribeInterviewAudio,
   type ConversationHistoryMessage,
+  type InterviewBudget,
   type PipelineStatusResponse,
 } from "@/lib/api";
 import type { SelfCard, UserProfile } from "@/lib/types";
@@ -25,7 +27,7 @@ import { InterviewScreen } from "@/screens/InterviewScreen";
 import { LandingScreen } from "@/screens/LandingScreen";
 import { PublicDemoScreen } from "@/screens/PublicDemoScreen";
 import { RecruiterInviteScreen } from "@/screens/RecruiterInviteScreen";
-import { isRecruiterLocation } from "@/lib/recruiter";
+import { isRecruiterLocation, MAX_VOICE_CLIP_SECONDS } from "@/lib/recruiter";
 import { ProfileRevealScreen } from "@/screens/ProfileRevealScreen";
 import { SelfSelectionScreen } from "@/screens/SelfSelectionScreen";
 
@@ -35,6 +37,10 @@ interface UiMessage {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  delivery?: "pending" | "failed";
+  failure?: string;
+  retryable?: boolean;
+  turnId?: string;
 }
 
 function createMessage(role: UiMessage["role"], content: string): UiMessage {
@@ -43,6 +49,16 @@ function createMessage(role: UiMessage["role"], content: string): UiMessage {
     role,
     content,
   };
+}
+
+function interviewRequestMessage(stage: string, error: unknown): string {
+  if (error instanceof ApiError) {
+    return `${stage}: ${error.message}${error.requestId ? ` (request ${error.requestId})` : ""}`;
+  }
+  if (error instanceof Error && error.name === "TimeoutError") {
+    return `${stage} timed out. Try again.`;
+  }
+  return `${stage}: ${error instanceof Error ? error.message : "Try again."}`;
 }
 
 function mergeSelves(existing: SelfCard[], additions: SelfCard[]): SelfCard[] {
@@ -81,6 +97,10 @@ export default function HomePage() {
   const [interviewMessages, setInterviewMessages] = useState<UiMessage[]>([]);
   const [profileCompleteness, setProfileCompleteness] = useState(0);
   const [isReadyForGeneration, setIsReadyForGeneration] = useState(false);
+  const [interviewBudget, setInterviewBudget] = useState<InterviewBudget | null>(null);
+  const [interviewIssue, setInterviewIssue] = useState("");
+  const [interviewRecordingNotice, setInterviewRecordingNotice] = useState("");
+  const [retryInterviewClip, setRetryInterviewClip] = useState<Blob | null>(null);
 
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [currentSelf, setCurrentSelf] = useState<SelfCard | null>(null);
@@ -94,6 +114,7 @@ export default function HomePage() {
   const [isRefreshingStatus, setIsRefreshingStatus] = useState(false);
   const [isCompletingOnboarding, setIsCompletingOnboarding] = useState(false);
   const [isRecordingInterview, setIsRecordingInterview] = useState(false);
+  const [isStartingInterviewRecording, setIsStartingInterviewRecording] = useState(false);
   const [isTranscribingInterview, setIsTranscribingInterview] = useState(false);
   const [isSynthesizingInterview, setIsSynthesizingInterview] = useState(false);
   const [isPlayingInterviewAudio, setIsPlayingInterviewAudio] = useState(false);
@@ -119,6 +140,9 @@ export default function HomePage() {
   const interviewAudioUrlRef = useRef<string | null>(null);
   const interviewPressActiveRef = useRef(false);
   const interviewRecorderStartingRef = useRef(false);
+  const interviewRecorderCancelledRef = useRef(false);
+  const interviewRecordingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const interviewReplyPendingRef = useRef(false);
   const conversationRecorderRef = useRef<MediaRecorder | null>(null);
   const conversationStreamRef = useRef<MediaStream | null>(null);
   const conversationChunksRef = useRef<Blob[]>([]);
@@ -166,8 +190,13 @@ export default function HomePage() {
   };
 
   const releaseInterviewMic = () => {
+    if (interviewRecordingTimerRef.current !== null) {
+      clearTimeout(interviewRecordingTimerRef.current);
+      interviewRecordingTimerRef.current = null;
+    }
     interviewPressActiveRef.current = false;
     interviewRecorderStartingRef.current = false;
+    setIsStartingInterviewRecording(false);
     if (interviewStreamRef.current) {
       for (const track of interviewStreamRef.current.getTracks()) {
         track.stop();
@@ -206,6 +235,7 @@ export default function HomePage() {
     };
     audio.onerror = () => {
       setIsPlayingInterviewAudio(false);
+      setInterviewIssue("Playback failed. You can read the reply in chat.");
     };
 
     await audio.play();
@@ -246,7 +276,7 @@ export default function HomePage() {
       setLastReplyAudioBlob(audioBlob);
       await playInterviewAudioBlob(audioBlob);
     } catch (err) {
-      withError("Reply generated but voice playback failed", err);
+      setInterviewIssue(interviewRequestMessage("Spoken reply unavailable", err));
     } finally {
       setIsSynthesizingInterview(false);
     }
@@ -297,22 +327,34 @@ export default function HomePage() {
     setError("");
     setInfo("");
     setIsStarting(true);
-    interviewPressActiveRef.current = false;
     stopInterviewPlayback();
     releaseInterviewMic();
     setLastReplyAudioBlob(null);
     setLastAssistantReplyText("");
+    setInterviewIssue("");
+    setInterviewRecordingNotice("");
+    setRetryInterviewClip(null);
 
     try {
-      const startSessionId = params.sessionId ?? (await openPublicDemo()).sessionId;
-      const started = await startInterview(startSessionId, params.userName);
-      setSessionId(started.sessionId);
-      setInterviewMessages([createMessage("assistant", started.agentMessage)]);
-      setProfileCompleteness(started.profileCompleteness);
-
-      const status = await getInterviewStatus(started.sessionId);
-      setIsReadyForGeneration(status.isReadyForGeneration);
-      setInfo(`Interview started for ${started.sessionId}`);
+      const id = params.sessionId ?? (await openPublicDemo()).sessionId;
+      const status = await getInterviewStatus(id).catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 404) return null;
+        throw err;
+      });
+      if (status?.messages.length) {
+        setInterviewMessages(status.messages);
+        setLastAssistantReplyText([...status.messages].reverse().find((message) => message.role === "assistant")?.content ?? "");
+        setProfileCompleteness(status.profileCompleteness);
+        setIsReadyForGeneration(status.isReadyForGeneration);
+        setInterviewBudget(status.budget);
+      } else {
+        const started = await startInterview(id, params.userName);
+        setInterviewMessages([createMessage("assistant", started.agentMessage)]);
+        setProfileCompleteness(started.profileCompleteness);
+        setIsReadyForGeneration(started.isReadyForGeneration);
+        setInterviewBudget(started.budget);
+      }
+      setSessionId(id);
       setStep("interview");
     } catch (err) {
       withError("Could not start interview", err);
@@ -322,20 +364,16 @@ export default function HomePage() {
   };
 
   const refreshInterviewStatus = async () => {
-    if (!sessionId) {
-      return;
-    }
-
-    setError("");
+    if (!sessionId || isRefreshingStatus) return;
+    setInterviewIssue("");
     setIsRefreshingStatus(true);
-
     try {
       const status = await getInterviewStatus(sessionId);
       setProfileCompleteness(status.profileCompleteness);
       setIsReadyForGeneration(status.isReadyForGeneration);
-      setInfo(`Status refreshed. Ready: ${status.isReadyForGeneration ? "yes" : "not yet"}`);
+      setInterviewBudget(status.budget);
     } catch (err) {
-      withError("Could not refresh interview status", err);
+      setInterviewIssue(interviewRequestMessage("Could not refresh status", err));
     } finally {
       setIsRefreshingStatus(false);
     }
@@ -343,31 +381,50 @@ export default function HomePage() {
 
   const handleInterviewSend = async (
     text: string,
-    options: { speakReply?: boolean } = {},
+    options: { turnId?: string; speakReply?: boolean } = {},
   ) => {
-    if (!sessionId) {
+    if (!sessionId || interviewReplyPendingRef.current || (!options.turnId && interviewBudget?.replies === 0)) {
       return;
     }
-
-    setError("");
-    setInfo("");
+    const turnId = options.turnId ?? crypto.randomUUID();
+    const userId = `user_${turnId}`;
+    const assistantId = `assistant_${turnId}`;
+    const message: UiMessage = { id: userId, role: "user", content: text, delivery: "pending", turnId };
+    interviewReplyPendingRef.current = true;
+    setInterviewIssue("");
     setIsSendingInterview(true);
-    setInterviewMessages((prev) => [...prev, createMessage("user", text)]);
+    setInterviewMessages((previous) => previous.some((item) => item.id === userId)
+      ? previous.map((item) => item.id === userId ? message : item)
+      : [...previous, message]);
 
     let assistantMessage = "";
     try {
-      const reply = await replyInterview(sessionId, text);
-      setInterviewMessages((prev) => [...prev, createMessage("assistant", reply.agentMessage)]);
+      const reply = await replyInterview(sessionId, text, turnId);
       assistantMessage = reply.agentMessage;
-      setLastAssistantReplyText(reply.agentMessage);
       setProfileCompleteness(reply.profileCompleteness);
-
-      const status = await getInterviewStatus(sessionId);
-      setIsReadyForGeneration(status.isReadyForGeneration);
+      setIsReadyForGeneration(reply.isReadyForGeneration);
+      if (reply.budget) setInterviewBudget(reply.budget);
+      setInterviewMessages((previous) => previous
+        .filter((item) => item.id !== assistantId)
+        .flatMap((item): UiMessage[] => item.id === userId
+          ? [
+            { ...message, delivery: undefined },
+            { id: assistantId, role: "assistant", content: reply.agentMessage },
+          ]
+          : [item]));
+      stopInterviewPlayback();
+      setLastReplyAudioBlob(null);
+      setLastAssistantReplyText(reply.agentMessage);
     } catch (err) {
-      withError("Interview reply failed", err);
+      if (err instanceof ApiError && err.budget) setInterviewBudget(err.budget);
+      const retryable = !(err instanceof ApiError) || err.status === 409 || err.status >= 500;
+      const failure = interviewRequestMessage("Could not get a reply", err);
+      setInterviewMessages((previous) => previous.map((item) => item.id === userId
+        ? { ...message, delivery: "failed", failure, retryable }
+        : item));
     } finally {
       setIsSendingInterview(false);
+      interviewReplyPendingRef.current = false;
     }
 
     if (assistantMessage && options.speakReply !== false) {
@@ -375,138 +432,137 @@ export default function HomePage() {
     }
   };
 
-  const handleStopInterviewRecording = async () => {
+  const retryInterviewMessage = (message: UiMessage) => {
+    if (message.turnId && message.retryable) {
+      void handleInterviewSend(message.content, { turnId: message.turnId });
+    }
+  };
+
+  const stopInterviewRecording = (cancelled = false) => {
     interviewPressActiveRef.current = false;
-    const activeRecorder = interviewRecorderRef.current;
-    if (activeRecorder && activeRecorder.state !== "inactive") {
-      activeRecorder.stop();
+    if (interviewRecordingTimerRef.current !== null) {
+      clearTimeout(interviewRecordingTimerRef.current);
+      interviewRecordingTimerRef.current = null;
+    }
+    const recorder = interviewRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      interviewRecorderCancelledRef.current = cancelled;
+      recorder.stop();
+    }
+  };
+
+  const transcribeInterviewClip = async (clip: Blob) => {
+    setInterviewIssue("");
+    setRetryInterviewClip(null);
+    setIsTranscribingInterview(true);
+    let transcript = "";
+    try {
+      const response = await transcribeInterviewAudio({
+        sessionId,
+        audioBlob: clip,
+        onClipLimit: () => setInterviewRecordingNotice(`Only the first ${MAX_VOICE_CLIP_SECONDS} seconds fit in this recording.`),
+      });
+      if (response.budget) setInterviewBudget(response.budget);
+      transcript = response.transcriptText.trim();
+      if (!transcript) {
+        setInterviewIssue("No speech was transcribed. Try recording again or type your answer.");
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.budget) setInterviewBudget(err.budget);
+      if (!(err instanceof ApiError) || err.status === 409 || err.status >= 500) {
+        setRetryInterviewClip(clip);
+      }
+      setInterviewIssue(interviewRequestMessage("Could not transcribe recording", err));
+    } finally {
+      setIsTranscribingInterview(false);
+    }
+    if (transcript) {
+      await handleInterviewSend(transcript, { speakReply: true });
     }
   };
 
   const handleStartInterviewRecording = async () => {
-    interviewPressActiveRef.current = true;
     if (
-      !sessionId
-      || isRecordingInterview
-      || interviewRecorderStartingRef.current
-      || isTranscribingInterview
-      || isSynthesizingInterview
-      || isSendingInterview
-      || isCompletingOnboarding
-    ) {
-      if (!isRecordingInterview) {
-        interviewPressActiveRef.current = false;
-      }
+      !sessionId || interviewBudget?.replies === 0 ||
+      interviewRecorderRef.current || interviewRecorderStartingRef.current ||
+      isTranscribingInterview || isSynthesizingInterview || interviewReplyPendingRef.current ||
+      isCompletingOnboarding
+    ) return;
+
+    setInterviewIssue("");
+    setInterviewRecordingNotice("");
+    setRetryInterviewClip(null);
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setInterviewIssue("Microphone recording is unavailable in this browser. You can type your answer.");
       return;
     }
 
-    setError("");
-    setInfo("");
-
-    if (typeof window === "undefined" || !navigator?.mediaDevices?.getUserMedia) {
-      interviewPressActiveRef.current = false;
-      setError("Microphone is not available in this browser.");
-      return;
-    }
-
+    interviewPressActiveRef.current = true;
     interviewRecorderStartingRef.current = true;
+    setIsStartingInterviewRecording(true);
     try {
       stopInterviewPlayback();
-
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!interviewPressActiveRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       interviewStreamRef.current = stream;
-
-      const mimeTypeCandidates = [
-        "audio/webm;codecs=opus",
-        "audio/webm",
-        "audio/mp4",
-      ];
-      const pickedMimeType = mimeTypeCandidates.find((candidate) =>
-        typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(candidate),
+      const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((type) =>
+        MediaRecorder.isTypeSupported(type),
       );
-
-      const recorder = pickedMimeType
-        ? new MediaRecorder(stream, { mimeType: pickedMimeType })
-        : new MediaRecorder(stream);
-
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       interviewRecorderRef.current = recorder;
-      interviewChunksRef.current = [];
+      interviewRecorderCancelledRef.current = false;
 
-      recorder.ondataavailable = (event: BlobEvent) => {
-        if (event.data && event.data.size > 0) {
+      recorder.ondataavailable = (event) => {
+        if (interviewRecorderRef.current === recorder && event.data.size > 0) {
           interviewChunksRef.current.push(event.data);
         }
       };
-
-      recorder.onstop = async () => {
-        const chunks = interviewChunksRef.current;
-        interviewChunksRef.current = [];
-        setIsRecordingInterview(false);
-
-        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+      recorder.onstop = () => {
+        if (interviewRecorderRef.current !== recorder) return;
+        const cancelled = interviewRecorderCancelledRef.current;
+        const blob = new Blob(interviewChunksRef.current, { type: recorder.mimeType || "audio/webm" });
         releaseInterviewMic();
-
-        if (blob.size === 0) {
-          setError("No audio captured. Please try again.");
+        if (cancelled) return;
+        if (!blob.size) {
+          setInterviewIssue("No audio was captured. Try again or type your answer.");
           return;
         }
-
-        setIsTranscribingInterview(true);
-        try {
-          const transcription = await transcribeInterviewAudio({
-            sessionId,
-            audioBlob: blob,
-          });
-          const transcript = transcription.transcriptText.trim();
-          if (!transcript) {
-            setError("Couldn't transcribe that turn. Please try again.");
-            return;
-          }
-
-          await handleInterviewSend(transcript, { speakReply: true });
-        } catch (err) {
-          withError("Voice transcription failed", err);
-        } finally {
-          setIsTranscribingInterview(false);
-        }
+        void transcribeInterviewClip(blob);
       };
-
       recorder.onerror = () => {
         releaseInterviewMic();
-        setError("Recording failed. Please try again.");
+        setInterviewIssue("Recording failed. Try again or type your answer.");
       };
 
       recorder.start();
       setIsRecordingInterview(true);
-      setInfo("Recording... release mic to send.");
-      if (!interviewPressActiveRef.current && recorder.state !== "inactive") {
-        recorder.stop();
-      }
+      interviewRecordingTimerRef.current = setTimeout(() => {
+        setInterviewRecordingNotice(`Recording stopped at the ${MAX_VOICE_CLIP_SECONDS}-second limit.`);
+        stopInterviewRecording();
+      }, MAX_VOICE_CLIP_SECONDS * 1_000);
     } catch (err) {
       releaseInterviewMic();
-      withError(
-        "Microphone permission is required for voice interview turns.",
-        err,
-      );
+      setInterviewIssue(interviewRequestMessage("Microphone unavailable", err));
     } finally {
       interviewRecorderStartingRef.current = false;
+      setIsStartingInterviewRecording(false);
     }
   };
 
   const handleReplayInterviewAudio = async () => {
-    if (!lastReplyAudioBlob && !lastAssistantReplyText.trim()) {
-      return;
-    }
-
-    setError("");
+    if (isSynthesizingInterview || (!lastReplyAudioBlob && !lastAssistantReplyText.trim())) return;
+    setInterviewIssue("");
     try {
       if (lastReplyAudioBlob) {
         await playInterviewAudioBlob(lastReplyAudioBlob);
-        return;
+      } else {
+        await synthesizeAndPlayInterviewReply(lastAssistantReplyText);
       }
-      await synthesizeAndPlayInterviewReply(lastAssistantReplyText);
     } catch (err) {
-      withError("Could not play the latest reply audio", err);
+      setInterviewIssue(interviewRequestMessage("Playback failed", err));
     }
   };
 
@@ -848,8 +904,15 @@ export default function HomePage() {
           profileCompleteness={profileCompleteness}
           isReadyForGeneration={isReadyForGeneration}
           isSending={isSendingInterview}
+          isRefreshing={isRefreshingStatus}
+          budget={interviewBudget}
+          issue={interviewIssue}
+          recordingNotice={interviewRecordingNotice}
+          onRetryClip={retryInterviewClip ? () => transcribeInterviewClip(retryInterviewClip) : undefined}
+          onRetryMessage={retryInterviewMessage}
           isCompleting={isCompletingOnboarding}
           isRecording={isRecordingInterview}
+          isStartingRecording={isStartingInterviewRecording}
           isTranscribing={isTranscribingInterview}
           isSynthesizing={isSynthesizingInterview}
           isPlaying={isPlayingInterviewAudio}
@@ -859,7 +922,8 @@ export default function HomePage() {
           onRefreshStatus={refreshInterviewStatus}
           onComplete={handleComplete}
           onStartRecording={handleStartInterviewRecording}
-          onStopRecording={handleStopInterviewRecording}
+          onStopRecording={() => stopInterviewRecording()}
+          onCancelRecording={() => stopInterviewRecording(true)}
           onReplayLastAudio={handleReplayInterviewAudio}
         />
       ) : null}

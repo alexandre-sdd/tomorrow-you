@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useRef, useState } from "react";
 
 interface InputBarProps {
   placeholder: string;
@@ -13,6 +13,7 @@ interface InputBarProps {
   onSecondaryAction?: () => Promise<void> | void;
   onSecondaryActionPressStart?: () => Promise<void> | void;
   onSecondaryActionPressEnd?: () => Promise<void> | void;
+  onSecondaryActionPressCancel?: () => Promise<void> | void;
   onSubmit: (text: string) => Promise<void> | void;
 }
 
@@ -27,9 +28,18 @@ export function InputBar({
   onSecondaryAction,
   onSecondaryActionPressStart,
   onSecondaryActionPressEnd,
+  onSecondaryActionPressCancel,
   onSubmit,
 }: InputBarProps) {
   const [value, setValue] = useState("");
+  const activePress = useRef<number | "keyboard" | null>(null);
+
+  const finishPress = (press: number | "keyboard", cancelled = false) => {
+    if (activePress.current !== press) return;
+    activePress.current = null;
+    const finish = cancelled ? onSecondaryActionPressCancel ?? onSecondaryActionPressEnd : onSecondaryActionPressEnd;
+    void finish?.();
+  };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -54,52 +64,32 @@ export function InputBar({
           type="button"
           className={secondaryActionClassName}
           title={secondaryActionTitle}
-          disabled={disabled || secondaryActionDisabled}
+          aria-label={secondaryActionTitle}
+          disabled={secondaryActionDisabled ?? disabled}
           onClick={onSecondaryAction}
           onPointerDown={(event) => {
-            if (!onSecondaryActionPressStart) {
-              return;
-            }
+            if (!onSecondaryActionPressStart || event.button !== 0 || activePress.current !== null) return;
             event.preventDefault();
+            activePress.current = event.pointerId;
             event.currentTarget.setPointerCapture(event.pointerId);
             void onSecondaryActionPressStart();
           }}
-          onPointerUp={(event) => {
-            if (!onSecondaryActionPressEnd) {
-              return;
-            }
-            event.preventDefault();
-            void onSecondaryActionPressEnd();
-          }}
-          onPointerCancel={() => {
-            if (!onSecondaryActionPressEnd) {
-              return;
-            }
-            void onSecondaryActionPressEnd();
-          }}
-          onLostPointerCapture={() => {
-            if (!onSecondaryActionPressEnd) {
-              return;
-            }
-            void onSecondaryActionPressEnd();
-          }}
+          onPointerUp={(event) => finishPress(event.pointerId)}
+          onPointerCancel={(event) => finishPress(event.pointerId, true)}
+          onLostPointerCapture={(event) => finishPress(event.pointerId, true)}
+          onBlur={() => finishPress("keyboard", true)}
           onKeyDown={(event) => {
-            if (!onSecondaryActionPressStart) {
-              return;
-            }
-            if (event.key === " " || event.key === "Enter") {
-              event.preventDefault();
-              void onSecondaryActionPressStart();
-            }
+            if (!onSecondaryActionPressStart || (event.key !== " " && event.key !== "Enter")) return;
+            event.preventDefault();
+            if (event.repeat || activePress.current !== null) return;
+            activePress.current = "keyboard";
+            void onSecondaryActionPressStart();
           }}
           onKeyUp={(event) => {
-            if (!onSecondaryActionPressEnd) {
-              return;
-            }
-            if (event.key === " " || event.key === "Enter") {
-              event.preventDefault();
-              void onSecondaryActionPressEnd();
-            }
+            if (event.key !== " " && event.key !== "Enter") return;
+            if (activePress.current !== "keyboard") return;
+            event.preventDefault();
+            finishPress("keyboard");
           }}
         >
           {secondaryActionLabel}

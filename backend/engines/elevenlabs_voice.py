@@ -18,7 +18,7 @@ class ElevenLabsInterviewVoiceService:
     def __init__(self) -> None:
         self._settings = get_settings()
         self._voice_cfg = get_runtime_config().interview_voice
-        self._client = ElevenLabs(api_key=self._settings.elevenlabs_api_key)
+        self._client = ElevenLabs(api_key=self._settings.elevenlabs_api_key, timeout=25.0)
 
     def transcribe_bytes(
         self,

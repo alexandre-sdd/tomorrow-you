@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import io
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -110,37 +111,57 @@ class RecruiterAccessTest(unittest.TestCase):
         unmounted.cookies.update(browser.cookies)
         self.assertEqual(unmounted.get("/recruiter-api/access").status_code, 403)
 
-    def test_limits_duration_voice_override_and_shared_voice_budget(self):
+    def test_voice_has_no_session_quota_and_keeps_per_request_limits(self):
         browser = self.browser()
         session = self.redeem(browser)
-        route = "/recruiter-api/interview/tts"
-        payload = {"sessionId": session, "text": "a" * 1600, "voiceId": "outside-pool", "voice_id": "outside-pool"}
-        for _ in range(3):
-            result = browser.post(route, json=payload)
-            self.assertEqual(result.status_code, 200)
-            self.assertNotIn("voiceId", result.json()["data"])
-            self.assertNotIn("voice_id", result.json()["data"])
-        self.assertEqual(browser.post("/recruiter-api/conversation/tts", json=payload).status_code, 429)
-        audio = self.make_audio(30.1)
-        transcript_route = "/recruiter-api/interview/transcribe"
-        self.assertEqual(browser.post(transcript_route, json={"sessionId": session, "audioBase64": audio}).status_code, 400)
-        audio = self.make_audio(30)
-        for _ in range(4):
-            result = browser.post(transcript_route, json={"sessionId": session, "audioBase64": audio})
-            self.assertEqual(result.status_code, 200)
-            self.assertEqual(result.json()["data"]["mimeType"], "audio/wav")
-        self.assertEqual(browser.post(transcript_route, json={"sessionId": session, "audioBase64": audio}).status_code, 429)
+        token = hashlib.sha256(browser.cookies.get("__Secure-ty_recruiter").encode()).hexdigest()
+        with sqlite3.connect(Path(self.path) / ".recruiter-invites.sqlite3") as db:
+            db.executemany(
+                "INSERT INTO recruiter_usage (token, action, used) VALUES (?, ?, ?)",
+                [
+                    (token, "/interview/transcribe", 8),
+                    (token, "/conversation/transcribe", 4),
+                    (token, "/interview/tts", 11),
+                    (token, "/conversation/tts", 7),
+                    (token, "stt_seconds", 120),
+                    (token, "tts_characters", 5500),
+                ],
+            )
+
+        clip = self.make_audio(11)
+        too_long = self.make_audio(30.1)
+        spoken = {"sessionId": session, "text": "a" * 1600, "voiceId": "outside-pool", "voice_id": "outside-pool"}
+        for path in ("interview", "conversation"):
+            base = f"/recruiter-api/{path}"
+            self.assertEqual(browser.post(base + "/transcribe", json={
+                "sessionId": session, "audioBase64": too_long,
+            }).status_code, 400)
+            self.assertEqual(browser.post(base + "/tts", json={**spoken, "text": "a" * 1601}).status_code, 400)
+            for _ in range(12):
+                recorded = browser.post(base + "/transcribe", json={"sessionId": session, "audioBase64": clip})
+                self.assertEqual(recorded.status_code, 200)
+                self.assertEqual(recorded.json()["data"]["mimeType"], "audio/wav")
+                synthesized = browser.post(base + "/tts", json=spoken)
+                self.assertEqual(synthesized.status_code, 200)
+                self.assertNotIn("voiceId", synthesized.json()["data"])
+                self.assertNotIn("voice_id", synthesized.json()["data"])
+
+        at_clip_limit = browser.post("/recruiter-api/interview/transcribe", json={
+            "sessionId": session, "audioBase64": self.make_audio(30),
+        })
+        self.assertEqual(at_clip_limit.status_code, 200)
+        self.assertEqual(at_clip_limit.headers["x-interview-budget"], '{"regularReplies":8,"replies":11}')
 
     def test_one_mutation_at_a_time(self):
         browser = self.browser()
         session = self.redeem(browser)
         store = RecruiterStore(Path(self.path) / ".recruiter-invites.sqlite3")
         token = hashlib.sha256(browser.cookies.get("__Secure-ty_recruiter").encode()).hexdigest()
-        lease = store.reserve(token, "/interview/reply", {})
+        lease = store.reserve(token, "/interview/reply")
         route = "/recruiter-api/interview/reply"
         body = {"sessionId": session, "userMessage": "I need to decide whether to relocate."}
         self.assertEqual(browser.post(route, json=body).status_code, 409)
-        store.release(token, lease)
+        store.release(token, lease.lease)
         self.assertEqual(browser.post(route, json=body).status_code, 200)
 
     @staticmethod

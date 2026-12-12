@@ -1,16 +1,23 @@
 export const RECRUITER_API = "/recruiter-api";
+export const MAX_VOICE_CLIP_SECONDS = 30;
 const RECRUITER_HASH = /^#invite(?:=|$)/;
 
 export function isRecruiterLocation(hash: string): boolean {
   return RECRUITER_HASH.test(hash);
 }
 
-export async function recruiterAudio(blob: Blob): Promise<Blob> {
+export async function recruiterAudio(
+  blob: Blob, onClipLimit?: () => void,
+): Promise<Blob> {
   const decoder = new AudioContext();
   try {
     const buffer = await decoder.decodeAudioData(await blob.arrayBuffer());
     const rate = 16000;
-    const frameCount = Math.min(Math.floor(buffer.duration * rate), 30 * rate);
+    const maxFrames = MAX_VOICE_CLIP_SECONDS * rate;
+    const actualFrames = Math.floor(buffer.duration * rate);
+    if (!actualFrames) throw new Error("No audio was captured.");
+    if (actualFrames > maxFrames) onClipLimit?.();
+    const frameCount = Math.min(actualFrames, maxFrames);
     const renderer = new OfflineAudioContext(1, frameCount, rate);
     const source = renderer.createBufferSource();
     source.buffer = buffer;

@@ -19,12 +19,17 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
 import json
+import logging
+import re
 import time
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, AsyncGenerator, Iterator
+from weakref import WeakValueDictionary
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from mistralai.client import Mistral
 from starlette.concurrency import iterate_in_threadpool
@@ -43,8 +48,10 @@ from backend.engines.elevenlabs_voice import (
     ElevenLabsVoiceError,
 )
 from backend.engines.profile_extractor import (
+    INTERVIEW_COMPLETION_THRESHOLD,
     ExtractionContext,
     ProfileExtractorEngine,
+    interview_profile_progress,
 )
 from backend.models.schemas import (
     InterviewCompleteRequest,
@@ -55,6 +62,7 @@ from backend.models.schemas import (
     InterviewTranscribeRequest,
     InterviewTranscribeResponse,
     InterviewTtsRequest,
+    InterviewTranscriptMessage,
     InterviewStatusResponse,
     SelfCard,
     UserProfile,
@@ -87,8 +95,14 @@ def _save_session(session_id: str, session_data: dict[str, Any]) -> None:
     session_data["updatedAt"] = time.time()
     path = _get_session_path(session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(session_data, f, indent=2)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
+        temporary_path = Path(f.name)
+        try:
+            json.dump(session_data, f, indent=2)
+            f.close()
+            temporary_path.replace(path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
 
 
 def _initialize_memory_tree(session_id: str, current_self: SelfCard) -> None:
@@ -151,6 +165,25 @@ def _initialize_memory_tree(session_id: str, current_self: SelfCard) -> None:
 # ---------------------------------------------------------------------------
 
 _INTERVIEW_HISTORIES: dict[str, list[dict[str, str]]] = {}
+_INTERVIEW_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+logger = logging.getLogger(__name__)
+
+_FOLLOWUPS = {
+    "current_dilemma": ("the decision you are weighing", "What decision are you weighing right now?"),
+    "timing": ("the timing", "Is there a specific deadline or existing commitment that affects when you can act?"),
+    "core_values": ("your priorities", "What matters most to you when you choose between these options?"),
+    "money_mindset": ("the cost", "How much does cost affect what you can realistically choose?"),
+    "relationships": ("who else is affected", "Who else would be affected by this decision?"),
+    "career_goal": ("your work plans", "What are you aiming for in your next step at work or school?"),
+    "decision_style": ("how you decide", "When you're torn between options, what usually helps you decide?"),
+    "life_stage": ("what is changing", "What's changing in your life that makes this decision important now?"),
+    "personal_values": ("what you want to make time for", "What would you want to make time for in either future?"),
+    "current_location": ("where this decision would take place", "Where would you be based while making this choice?"),
+    "hobbies": ("what you want to keep doing", "What do you spend time on that you would want to keep in either future?"),
+}
+_COMPLETION_REPLY = "You can select Complete and generate futures whenever you're ready."
+_FILLER_ANSWERS = {"test", "testing", "hello", "hi", "ok", "okay", "thanks"}
+
 
 
 def _load_interview_system_prompt() -> str:
@@ -163,12 +196,20 @@ def _initialize_interview_session(
     session_id: str,
     user_name: str,
     existing_profile: UserProfile | None = None,
+    transcript: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
-    """Create interview conversation session in memory."""
-    history: list[dict[str, str]] = []
-
-    # Seed with opening if first time
-    if not existing_profile:
+    """Restore prior interview turns or seed a new interview."""
+    history = [
+        {
+            "role": turn["role"], "content": turn["content"],
+            **({"id": turn["id"]} if isinstance(turn.get("id"), str) else {}),
+        }
+        for turn in transcript or []
+        if turn.get("phase", "interview") == "interview"
+        and turn.get("role") in {"user", "assistant"}
+        and isinstance(turn.get("content"), str)
+    ]
+    if not history and not existing_profile:
         greeting = f"Hello {user_name}! I'm here to get to know you and understand what brought you here today. Tell me—what's going on in your life right now that made you come to Tomorrow You?"
         history.append({"role": "assistant", "content": greeting})
 
@@ -196,7 +237,7 @@ def _build_interview_messages(
         messages.append({
             "role": "user",
             "content": (
-                "Context from the previous extraction. Treat it as notes, and do not quote or discuss it.\n"
+                "Interview progress and extraction notes. Use them privately to select the next question.\n"
                 + json.dumps(interview_signals, ensure_ascii=False)
             ),
         })
@@ -220,68 +261,96 @@ def _normalize_agent_content(content: Any) -> str:
     return ""
 
 
-def _is_handoff_style_message(message: str) -> bool:
-    """Detect interview-closing language that should be blocked when profile is sparse."""
-    text = message.lower().strip()
-    markers = (
+def _interview_progress(session_data: dict[str, Any]) -> tuple[float, dict[str, bool]]:
+    profile = session_data.get("userProfile")
+    return interview_profile_progress(UserProfile(**profile) if profile else None)
+
+
+def _interview_notes(session_data: dict[str, Any]) -> dict[str, Any]:
+    completeness, fields = _interview_progress(session_data)
+    topics = session_data.get("interviewTopics", {})
+    signals = session_data.get("interviewSignals") or {}
+    return {
+        **signals,
+        "profile_completeness_percent": round(completeness * 100),
+        "filled_profile_fields": [name for name, present in fields.items() if present],
+        "missing_scored_fields": [name for name, present in fields.items() if not present and name != "industry"],
+        "answered_topics": [name for name, result in topics.items() if result == "answered"],
+        "declined_topics": [name for name, result in topics.items() if result == "declined"],
+    }
+
+
+def _build_deepening_followup(
+    session_data: dict[str, Any],
+    history: list[dict[str, str]],
+    *,
+    explain_gap: bool = False,
+    prioritize_scored: bool = False,
+) -> str:
+    _, fields = _interview_progress(session_data)
+    topics = session_data.get("interviewTopics", {})
+    asked = [turn["content"].casefold() for turn in history if turn["role"] == "assistant"]
+    for topic, (label, question) in _FOLLOWUPS.items():
+        if prioritize_scored and fields and topic not in fields:
+            continue
+        if not fields.get(topic) and topic not in topics and all(question.casefold() not in text for text in asked):
+            return f"The next detail that would help is {label}. {question}" if explain_gap else question
+    fallback_questions = (
+        ("a practical constraint we haven't discussed", "What practical detail about either option have we missed?"),
+        ("an alternative plan", "What would you do if your first choice fell through?"),
+        ("what would rule out one option", "What would make either option a clear no for you?"),
+    )
+    for label, question in fallback_questions:
+        if all(question.casefold() not in text for text in asked):
+            return f"One useful detail would be {label}. {question}" if explain_gap else question
+    return "Share another detail that would affect your choice. You can skip anything you'd rather keep private."
+
+
+def _asks_what_is_missing(message: str) -> bool:
+    text = re.sub(r"[^a-z0-9 ]+", "", message.casefold())
+    return bool(re.fullmatch(
+        r"(what (information|details?) (do you (still )?(lack|need)|(is|are) missing)"
+        r"|what (else )?do you (still )?need|what(s| is) (still )?missing"
+        r"|can (we|i) (start|finish|generate (the )?futures?)|are we ready)"
+        r"( (from me|to start|now))*", text.strip(),
+    ))
+
+
+def _finish_interview_reply(
+    agent_message: str, session_data: dict[str, Any], history: list[dict[str, str]]
+) -> str:
+    completeness, _ = _interview_progress(session_data)
+    text = agent_message.casefold().replace("’", "'")
+    handoff_markers = (
         "i'm handing this off",
         "im handing this off",
         "i'll pass this along",
         "ill pass this along",
         "i've got a solid picture",
         "ive got a solid picture",
+        "i've got what i need",
+        "we have enough to start",
         "build out your future scenarios",
+        "system is going to build out scenarios",
+        "complete and generate futures",
     )
-    return any(marker in text for marker in markers)
+    if completeness < INTERVIEW_COMPLETION_THRESHOLD and any(
+        marker in text for marker in handoff_markers
+    ):
+        return _build_deepening_followup(session_data, history[:-1])
 
-
-def _build_deepening_followup(profile: UserProfile | None) -> str:
-    """Build one focused follow-up question to gather missing high-value signal."""
-    if not profile:
-        return (
-            "Before I hand this off, I need one more detail to personalize your scenarios. "
-            "When you're making high-stakes decisions, what value matters most to you?"
-        )
-
-    if not profile.core_values and not profile.personal.personal_values:
-        return (
-            "Before I hand this off, one key piece is still missing. "
-            "What matters most to you in this decision right now—security, growth, stability, impact, or something else?"
-        )
-
-    if not profile.decision_style and not profile.self_narrative:
-        return (
-            "I want one more signal before we hand this off. "
-            "When you face a big decision like this, do you usually move fast and trust your gut, or slow down and analyze every trade-off?"
-        )
-
-    if not profile.financial.money_mindset:
-        return (
-            "Before we hand off, I need your money lens on this. "
-            "In this choice, are you more focused on immediate stability or on taking financial risk for long-term upside?"
-        )
-
-    if not profile.personal.relationships:
-        return (
-            "Before we hand this off, one more context piece helps a lot. "
-            "Who else is most affected by this decision, and how much weight does their situation carry for you?"
-        )
-
-    return (
-        "I can hand this off in a second, but one last detail will make the scenarios sharper. "
-        "What's the biggest constraint that makes this decision hard right now?"
-    )
-
-
-def _apply_handoff_blocker(
-    agent_message: str,
-    profile_completeness: float,
-    profile: UserProfile | None,
-) -> str:
-    """Prevent handoff-style closing when profile completeness is below 50%."""
-    if profile_completeness < 0.5 and _is_handoff_style_message(agent_message):
-        return _build_deepening_followup(profile)
-    return agent_message
+    # Discard a stock reflection when the question can stand on its own.
+    match = re.match(r"^it sounds like\b[^!?]*?[.!]\s+(.+\?)", agent_message, re.IGNORECASE | re.DOTALL)
+    cleaned = agent_message[match.start(1):].strip() if match else agent_message
+    question = re.split(r"[.!]\s+", cleaned)[-1].strip().casefold()
+    if question.endswith("?") and any(
+        question in turn["content"].casefold()
+        for turn in history[:-1] if turn["role"] == "assistant"
+    ):
+        if completeness >= INTERVIEW_COMPLETION_THRESHOLD:
+            return _COMPLETION_REPLY
+        return _build_deepening_followup(session_data, history[:-1])
+    return cleaned
 
 
 def _require_voice_enabled() -> None:
@@ -441,7 +510,7 @@ async def _stream_interview_reply_with_chat_api(
 def _build_interview_transcript(history: list[dict[str, str]]) -> list[dict[str, Any]]:
     return [
         {
-            "id": f"te_{i:03d}",
+            "id": msg.get("id", f"te_{i:03d}"),
             "turn": i + 1,
             "phase": "interview",
             "role": msg.get("role", "assistant"),
@@ -452,52 +521,98 @@ def _build_interview_transcript(history: list[dict[str, str]]) -> list[dict[str,
     ]
 
 
-async def _run_extraction_in_background(
+async def _update_interview_profile(
     session_id: str,
-    interview_history: list[dict[str, str]],
+    history: list[dict[str, str]],
+    user_message: str,
     session_data: dict[str, Any],
-) -> dict[str, Any]:
-    """
-    Run profile extraction in background.
-    Returns extraction result with profile and completeness.
-    """
+    request_id: str | None = None,
+) -> None:
+    """Extract from the latest answer and preserve previous progress on failure."""
+    normalized = user_message.strip().casefold().rstrip(".!?")
+    if normalized in _FILLER_ANSWERS or _asks_what_is_missing(user_message):
+        return
+    profile_dict = session_data.get("userProfile")
+    ctx = ExtractionContext(
+        session_id=session_id,
+        transcript_history=[*history, {"role": "user", "content": user_message.strip()}],
+        current_profile=UserProfile(**profile_dict) if profile_dict else None,
+        interview_topics=tuple(_FOLLOWUPS),
+    )
     try:
-        # Build transcript for profile extraction
-        transcript_history = [
-            {"role": msg.get("role", ""), "content": msg.get("content", "")}
-            for msg in interview_history
-        ]
-        
-        # Extract profile
-        profile_extractor = ProfileExtractorEngine()
-        extraction_ctx = ExtractionContext(
-            session_id=session_id,
-            transcript_history=transcript_history,
-            current_profile=UserProfile(**session_data["userProfile"]) if session_data.get("userProfile") else None,
-        )
-        
-        extraction_result = await profile_extractor.extract(extraction_ctx)
-        
-        # Update session with extracted profile
-        session_data["userProfile"] = extraction_result.extracted_profile.model_dump(mode="json")
-        session_data["interviewSignals"] = extraction_result.interview_signals
-        session_data["transcript"] = _build_interview_transcript(interview_history)
-        _save_session(session_id, session_data)
-        
-        return {
-            "profile_completeness": extraction_result.profile_completeness,
-            "extracted_fields": extraction_result.extracted_fields,
-        }
+        result = await asyncio.wait_for(ProfileExtractorEngine().extract(ctx), timeout=30.0)
     except Exception as exc:
-        # Log the error but don't crash - extraction is secondary to streaming
-        print(f"Background extraction error for {session_id}: {exc}")
-        return {
-            "profile_completeness": 0.0,
-            "extracted_fields": {},
+        logger.warning("Interview extraction failed request_id=%s reason=%s", request_id, type(exc).__name__)
+        return
+
+    signals = result.interview_signals
+    topics = dict(session_data.get("interviewTopics", {}))
+    for field, outcome in (("answered_topics", "answered"), ("declined_topics", "declined")):
+        for topic in signals.get(field) or ():
+            if topic in _FOLLOWUPS:
+                topics[topic] = outcome
+    session_data["interviewTopics"] = topics
+    session_data["interviewSignals"] = signals
+    if signals.get("answer_kind") not in {"declined", "question", "filler"}:
+        session_data["userProfile"] = result.extracted_profile.model_dump(mode="json")
+
+
+async def _process_interview_turn(
+    session_id: str,
+    history: list[dict[str, str]],
+    user_message: str,
+    session_data: dict[str, Any],
+    *,
+    turn_id: str | None = None,
+    focused_reply: bool = False,
+    request_id: str | None = None,
+) -> str:
+    await _update_interview_profile(session_id, history, user_message, session_data, request_id)
+    updated_history = history.copy()
+    completeness, _ = _interview_progress(session_data)
+    explain_gap = _asks_what_is_missing(user_message)
+    if focused_reply or explain_gap:
+        agent_message = (
+            _COMPLETION_REPLY if completeness >= INTERVIEW_COMPLETION_THRESHOLD
+            else _build_deepening_followup(
+                session_data, history, explain_gap=explain_gap, prioritize_scored=focused_reply,
+            )
+        )
+        updated_history.extend([
+            {"role": "user", "content": user_message.strip()},
+            {"role": "assistant", "content": agent_message},
+        ])
+    else:
+        agent_message = await asyncio.wait_for(
+            _generate_interview_reply(updated_history, user_message, _interview_notes(session_data)),
+            timeout=30.0,
+        )
+        agent_message = _finish_interview_reply(agent_message, session_data, updated_history)
+        updated_history[-1]["content"] = agent_message
+
+    if turn_id:
+        updated_history[-2]["id"] = f"user_{turn_id}"
+        updated_history[-1]["id"] = f"assistant_{turn_id}"
+        session_data.setdefault("interviewReplies", {})[turn_id] = {
+            "fingerprint": hashlib.sha256(user_message.strip().encode()).hexdigest(),
+            "reply": agent_message,
         }
+    session_data["transcript"] = _build_interview_transcript(updated_history)
+    _save_session(session_id, session_data)
+    history[:] = updated_history
+    return agent_message
 
 
-
+def _get_interview_history(session_id: str, session_data: dict[str, Any]) -> list[dict[str, str]]:
+    if session_id in _INTERVIEW_HISTORIES:
+        return _INTERVIEW_HISTORIES[session_id]
+    profile_dict = session_data.get("userProfile")
+    return _initialize_interview_session(
+        session_id,
+        user_name="User",
+        existing_profile=UserProfile(**profile_dict) if profile_dict else None,
+        transcript=session_data.get("transcript"),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -519,7 +634,6 @@ async def start_interview(request: InterviewStartRequest) -> dict[str, Any]:
     Creates in-memory conversation session and initializes session.json
     if it doesn't exist.
     """
-    settings = get_settings()
     session_path = _get_session_path(request.session_id)
     
     # Load or create session document
@@ -544,102 +658,64 @@ async def start_interview(request: InterviewStartRequest) -> dict[str, Any]:
         session_id=request.session_id,
         user_name=request.user_name,
         existing_profile=existing_profile,
+        transcript=session_data.get("transcript"),
     )
     
-    # Save session data
+    session_data["transcript"] = _build_interview_transcript(interview_history)
     _save_session(request.session_id, session_data)
     
     # Return greeting
     greeting = interview_history[-1]["content"] if interview_history else "Hello!"
     
+    completeness, fields = interview_profile_progress(existing_profile)
     return {
         "session_id": request.session_id,
         "agent_message": greeting,
-        "profile_completeness": 0.0,
-        "extracted_fields": {},
+        "profile_completeness": completeness,
+        "extracted_fields": fields,
+        "is_ready_for_generation": completeness >= INTERVIEW_COMPLETION_THRESHOLD,
     }
 
 
 @router.post("/reply", response_model=InterviewReplyResponse)
-async def interview_reply(request: InterviewReplyRequest) -> InterviewReplyResponse:
-    """
-    Process user message through interview agent, extract profile.
-    
-    Flow:
-    1. Get or create interview session
-    2. Interview agent replies to user message
-    3. Profile extraction runs on updated transcript
-    4. Return response + profile update
-    
-    NOTE: For streaming responses, use /reply-stream endpoint instead.
-    """
-    # Get interview session (or create if first time)
-    if request.session_id not in _INTERVIEW_HISTORIES:
-        _initialize_interview_session(
-            session_id=request.session_id,
-            user_name="User",
-            existing_profile=None,
-        )
+async def interview_reply(request: InterviewReplyRequest, http: Request) -> InterviewReplyResponse:
+    """Update progress and persist each accepted turn once, including a retried response."""
+    session_id = request.session_id
+    lock = _INTERVIEW_LOCKS.setdefault(session_id, asyncio.Lock())
+    async with lock:
+        session_data = _load_session(session_id)
+        saved = session_data.get("interviewReplies", {}).get(request.turn_id)
+        if saved:
+            fingerprint = hashlib.sha256(request.user_message.strip().encode()).hexdigest()
+            if saved["fingerprint"] != fingerprint:
+                raise HTTPException(409, "This message ID already belongs to a different answer.")
+            agent_message = saved["reply"]
+        else:
+            history = _get_interview_history(session_id, session_data)
+            try:
+                agent_message = await _process_interview_turn(
+                    session_id, history, request.user_message, session_data,
+                    turn_id=request.turn_id,
+                    focused_reply=getattr(http.state, "focused_interview_reply", False),
+                    request_id=getattr(http.state, "request_id", None),
+                )
+            except TimeoutError as exc:
+                raise HTTPException(504, "The interviewer took too long. Retry this message.") from exc
+            except Exception as exc:
+                logger.warning(
+                    "Interview reply failed request_id=%s reason=%s",
+                    getattr(http.state, "request_id", None), type(exc).__name__,
+                )
+                raise HTTPException(502, "The interviewer could not answer. Retry this message.") from exc
 
-    interview_history = _INTERVIEW_HISTORIES[request.session_id]
-    
-    # Load current session data
-    session_data = _load_session(request.session_id)
-    
-    # Get interview agent response
-    try:
-        agent_message = await _generate_interview_reply(
-            interview_history, request.user_message, session_data.get("interviewSignals")
+        completeness, fields = _interview_progress(session_data)
+        return InterviewReplyResponse(
+            session_id=session_id,
+            agent_message=agent_message,
+            profile_completeness=completeness,
+            extracted_fields=fields,
+            is_ready_for_generation=completeness >= INTERVIEW_COMPLETION_THRESHOLD,
         )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Interview agent error: {str(exc)}"
-        )
-    
-    # Build transcript for profile extraction
-    # (combine existing transcript + new user/agent turns)
-    transcript_history = [
-        {"role": msg.get("role", ""), "content": msg.get("content", "")}
-        for msg in interview_history
-    ]
-    
-    # Extract profile
-    profile_extractor = ProfileExtractorEngine()
-    extraction_ctx = ExtractionContext(
-        session_id=request.session_id,
-        transcript_history=transcript_history,
-        current_profile=UserProfile(**session_data["userProfile"]) if session_data.get("userProfile") else None,
-    )
-    
-    try:
-        extraction_result = await profile_extractor.extract(extraction_ctx)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Profile extraction error: {str(exc)}"
-        )
-
-    agent_message = _apply_handoff_blocker(
-        agent_message,
-        extraction_result.profile_completeness,
-        extraction_result.extracted_profile,
-    )
-    if interview_history and interview_history[-1].get("role") == "assistant":
-        interview_history[-1]["content"] = agent_message
-    
-    # Update session with extracted profile
-    session_data["userProfile"] = extraction_result.extracted_profile.model_dump(mode="json")
-    session_data["interviewSignals"] = extraction_result.interview_signals
-    session_data["transcript"] = _build_interview_transcript(interview_history)
-    _save_session(request.session_id, session_data)
-    
-    return InterviewReplyResponse(
-        session_id=request.session_id,
-        agent_message=agent_message,
-        profile_completeness=extraction_result.profile_completeness,
-        extracted_fields=extraction_result.extracted_fields,
-    )
 
 
 @router.post("/reply-stream")
@@ -647,11 +723,8 @@ async def interview_reply_stream(request: InterviewReplyRequest) -> StreamingRes
     """
     Process user message with STREAMING response (Server-Sent Events).
     
-    This endpoint makes the interview feel responsive and reactive:
-    - Streams agent response token-by-token as it arrives
-    - Profile extraction runs in parallel without blocking
-    - Updates sent as they complete (typically 1-3 seconds after message)
-    - User sees typing effect while data is being processed
+    Below 50%, profile extraction runs before drafting the follow-up.
+    At 50% or above, replies stream while extraction runs in parallel.
     
     Request:
         InterviewReplyRequest with session_id and user_message
@@ -696,19 +769,9 @@ async def interview_reply_stream(request: InterviewReplyRequest) -> StreamingRes
     }
     ```
     """
-    # Get interview session (or create if first time)
-    if request.session_id not in _INTERVIEW_HISTORIES:
-        _initialize_interview_session(
-            session_id=request.session_id,
-            user_name="User",
-            existing_profile=None,
-        )
-
-    interview_history = _INTERVIEW_HISTORIES[request.session_id]
-    
-    # Load current session data
     session_data = _load_session(request.session_id)
-    
+    interview_history = _get_interview_history(request.session_id, session_data)
+
     # Return streaming response with agent message and background extraction
     return StreamingResponse(
         _stream_response_with_extraction_v2(
@@ -750,17 +813,16 @@ async def interview_transcribe(request: InterviewTranscribeRequest) -> Interview
 
     voice_service = ElevenLabsInterviewVoiceService()
     try:
-        transcript = await asyncio.to_thread(
-            voice_service.transcribe_bytes,
-            audio_bytes,
-            mime_type,
-            request.language_code,
+        transcript = await asyncio.wait_for(
+            asyncio.to_thread(
+                voice_service.transcribe_bytes, audio_bytes, mime_type, request.language_code,
+            ),
+            timeout=30.0,
         )
+    except TimeoutError as exc:
+        raise HTTPException(504, "Transcription took too long. Retry or type your answer.") from exc
     except ElevenLabsVoiceError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(exc),
-        ) from exc
+        raise HTTPException(502, "The voice service could not transcribe this clip.") from exc
 
     return InterviewTranscribeResponse(
         session_id=request.session_id,
@@ -783,21 +845,18 @@ async def interview_tts(request: InterviewTtsRequest) -> StreamingResponse:
         )
 
     voice_service = ElevenLabsInterviewVoiceService()
-    chunk_stream = voice_service.synthesize_stream(text=text, voice_id=request.voice_id)
-
     try:
-        first_chunk = next(chunk_stream)
-    except StopIteration:
-        first_chunk = b""
+        chunk_stream = voice_service.synthesize_stream(text=text, voice_id=request.voice_id)
+        first_chunk = await asyncio.wait_for(asyncio.to_thread(next, chunk_stream, b""), timeout=30.0)
+    except TimeoutError as exc:
+        raise HTTPException(504, "The spoken reply took too long.") from exc
     except ElevenLabsVoiceError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(exc),
-        ) from exc
+        raise HTTPException(502, "The voice service could not prepare a spoken reply.") from exc
+    if not first_chunk:
+        raise HTTPException(502, "The voice service returned no audio.")
 
     def _audio_stream() -> Iterator[bytes]:
-        if first_chunk:
-            yield first_chunk
+        yield first_chunk
         try:
             for chunk in chunk_stream:
                 if chunk:
@@ -820,137 +879,80 @@ async def _stream_response_with_extraction_v2(
     user_message: str,
 ) -> AsyncGenerator[str, None]:
     """
-    Stream agent response chunks and extraction updates in parallel.
-    Sends both response chunks and extraction results as they arrive.
+    Send the interview reply in chunks, followed by the updated progress.
     
     Sends:
     - {"type": "chunk", "data": "text chunk"} for agent message chunks
     - {"type": "extraction", "data": {...}} for extraction results
     """
-    profile_before_dict = session_data.get("userProfile") or {}
-    profile_before = UserProfile(**profile_before_dict) if profile_before_dict else None
-    completeness_before = _calculate_completeness(profile_before) if profile_before else 0.0
+    profile_dict = session_data.get("userProfile")
+    profile = UserProfile(**profile_dict) if profile_dict else None
+    completeness_before, _ = interview_profile_progress(profile)
 
-    # For sessions already at 50%+, keep true token streaming.
-    if completeness_before >= 0.5:
-        interview_signals = session_data.get("interviewSignals")
-        extraction_history = [
-            *interview_history,
-            {"role": "user", "content": user_message.strip()},
-        ]
+    if completeness_before >= INTERVIEW_COMPLETION_THRESHOLD:
+        interview_notes = _interview_notes(session_data)
         extraction_task = asyncio.create_task(
-            _run_extraction_in_background(session_id, extraction_history, session_data)
+            _update_interview_profile(session_id, interview_history.copy(), user_message, session_data)
         )
-
         try:
             async for chunk in _stream_interview_reply_with_chat_api(
-                interview_history, user_message, interview_signals
+                interview_history, user_message, interview_notes
             ):
                 yield f"data: {json.dumps({'type': 'chunk', 'data': chunk})}\n\n"
+            await extraction_task
+            session_data["transcript"] = _build_interview_transcript(interview_history)
+            _save_session(session_id, session_data)
         except Exception as exc:
-            extraction_task.cancel()
-            await asyncio.gather(extraction_task, return_exceptions=True)
+            yield f"data: {json.dumps({'type': 'error', 'data': str(exc)})}\n\n"
+            return
+        finally:
+            if not extraction_task.done():
+                extraction_task.cancel()
+                await asyncio.gather(extraction_task, return_exceptions=True)
+    else:
+        try:
+            agent_message = await _process_interview_turn(
+                session_id, interview_history, user_message, session_data
+            )
+        except Exception as exc:
             yield f"data: {json.dumps({'type': 'error', 'data': str(exc)})}\n\n"
             return
 
-        try:
-            extraction_result = await asyncio.wait_for(extraction_task, timeout=30.0)
-            session_data["transcript"] = _build_interview_transcript(interview_history)
-            _save_session(session_id, session_data)
-            yield f"data: {json.dumps({'type': 'extraction', 'data': extraction_result})}\n\n"
-        except asyncio.TimeoutError:
-            print(f"Extraction timeout for {session_id}")
-            yield f"data: {json.dumps({'type': 'extraction_timeout', 'data': {'message': 'Profile extraction is taking longer than expected'}})}\n\n"
-        except Exception as exc:
-            print(f"Extraction error for {session_id}: {exc}")
-            yield f"data: {json.dumps({'type': 'extraction_error', 'data': str(exc)})}\n\n"
+        chunk_size = 24
+        for i in range(0, len(agent_message), chunk_size):
+            chunk = agent_message[i:i + chunk_size]
+            yield f"data: {json.dumps({'type': 'chunk', 'data': chunk})}\n\n"
 
-        yield "data: {\"type\": \"done\"}\n\n"
-        return
-
-    # For sessions below 50%, enforce handoff blocker before any chunk is emitted.
-    try:
-        agent_message = await _generate_interview_reply(
-            interview_history, user_message, session_data.get("interviewSignals")
-        )
-    except Exception as exc:
-        yield f"data: {json.dumps({'type': 'error', 'data': str(exc)})}\n\n"
-        return
-
-    try:
-        extraction_result = await asyncio.wait_for(
-            _run_extraction_in_background(session_id, interview_history, session_data),
-            timeout=30.0,
-        )
-    except asyncio.TimeoutError:
-        print(f"Extraction timeout for {session_id}")
-        extraction_result = {
-            "profile_completeness": completeness_before,
-            "extracted_fields": {},
-        }
-    except Exception as exc:
-        print(f"Extraction error for {session_id}: {exc}")
-        extraction_result = {
-            "profile_completeness": completeness_before,
-            "extracted_fields": {},
-        }
-
-    profile_after_dict = session_data.get("userProfile") or {}
-    profile_after = UserProfile(**profile_after_dict) if profile_after_dict else None
-    blocked_message = _apply_handoff_blocker(
-        agent_message,
-        extraction_result.get("profile_completeness", completeness_before),
-        profile_after,
-    )
-
-    if blocked_message != agent_message:
-        if interview_history and interview_history[-1].get("role") == "assistant":
-            interview_history[-1]["content"] = blocked_message
-
-        session_data["transcript"] = _build_interview_transcript(interview_history)
-        _save_session(session_id, session_data)
-
-    chunk_size = 24
-    for i in range(0, len(blocked_message), chunk_size):
-        chunk = blocked_message[i:i + chunk_size]
-        yield f"data: {json.dumps({'type': 'chunk', 'data': chunk})}\n\n"
-
-    yield f"data: {json.dumps({'type': 'extraction', 'data': extraction_result})}\n\n"
-    yield "data: {\"type\": \"done\"}\n\n"
+    profile_dict = session_data.get("userProfile")
+    profile = UserProfile(**profile_dict) if profile_dict else None
+    completeness, fields = interview_profile_progress(profile)
+    extraction = {"profile_completeness": completeness, "extracted_fields": fields}
+    yield f"data: {json.dumps({'type': 'extraction', 'data': extraction})}\n\n"
+    yield 'data: {"type": "done"}\n\n'
 
 
 @router.get("/status", response_model=InterviewStatusResponse)
 async def interview_status(session_id: str) -> InterviewStatusResponse:
-    """Get current interview/profile status."""
+    """Get progress and saved interview messages so an existing session can resume."""
     session_data = _load_session(session_id)
-    
-    profile_dict = session_data.get("userProfile", {})
-    profile = UserProfile(**profile_dict) if profile_dict else None
-    
-    if not profile:
-        return InterviewStatusResponse(
-            session_id=session_id,
-            profile_completeness=0.0,
-            extracted_fields={},
-            current_dilemma=None,
-            is_ready_for_generation=False,
+    completeness, fields = _interview_progress(session_data)
+    profile = session_data.get("userProfile")
+    messages = [
+        InterviewTranscriptMessage(
+            id=turn.get("id") or f"te_{i:03d}", role=turn["role"], content=turn["content"]
         )
-    
-    # Calculate completeness
-    completeness = _calculate_completeness(profile)
-    
-    # Build extracted fields
-    extracted_fields = _build_extracted_fields(profile)
-    
-    # Check readiness
-    is_ready = _check_readiness(profile)
-    
+        for i, turn in enumerate(session_data.get("transcript") or [])
+        if turn.get("phase", "interview") == "interview"
+        and turn.get("role") in {"user", "assistant"}
+        and isinstance(turn.get("content"), str)
+    ]
     return InterviewStatusResponse(
         session_id=session_id,
         profile_completeness=completeness,
-        extracted_fields=extracted_fields,
-        current_dilemma=profile.current_dilemma,
-        is_ready_for_generation=is_ready,
+        extracted_fields=fields,
+        current_dilemma=UserProfile(**profile).current_dilemma if profile else None,
+        is_ready_for_generation=completeness >= INTERVIEW_COMPLETION_THRESHOLD,
+        messages=messages,
     )
 
 
@@ -973,8 +975,8 @@ async def complete_interview(request: InterviewCompleteRequest) -> InterviewComp
     
     profile = UserProfile(**profile_dict)
 
-    completeness = _calculate_completeness(profile)
-    if completeness < 0.5:
+    completeness, _ = interview_profile_progress(profile)
+    if completeness < INTERVIEW_COMPLETION_THRESHOLD:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -1031,79 +1033,3 @@ async def complete_interview(request: InterviewCompleteRequest) -> InterviewComp
         ready_for_future_generation=True,
         message="Onboarding complete! Ready to explore your future selves.",
     )
-
-
-# ---------------------------------------------------------------------------
-# Helper functions
-# ---------------------------------------------------------------------------
-
-def _calculate_completeness(profile: UserProfile) -> float:
-    """Calculate profile completeness as 0-1."""
-    total_fields = 20
-    filled_fields = 0
-    
-    if profile.core_values:
-        filled_fields += 1
-    if profile.fears:
-        filled_fields += 1
-    if profile.hidden_tensions:
-        filled_fields += 1
-    if profile.decision_style:
-        filled_fields += 1
-    if profile.self_narrative:
-        filled_fields += 1
-    if profile.current_dilemma:
-        filled_fields += 1
-    if profile.career.job_title:
-        filled_fields += 1
-    if profile.career.career_goal:
-        filled_fields += 1
-    if profile.financial.income_level:
-        filled_fields += 1
-    if profile.financial.money_mindset:
-        filled_fields += 1
-    if profile.personal.relationships:
-        filled_fields += 1
-    if profile.personal.hobbies:
-        filled_fields += 1
-    if profile.personal.personal_values:
-        filled_fields += 1
-    if profile.health.mental_health:
-        filled_fields += 1
-    if profile.health.physical_health:
-        filled_fields += 1
-    if profile.life_situation.current_location:
-        filled_fields += 1
-    if profile.life_situation.life_stage:
-        filled_fields += 1
-    
-    return min(1.0, filled_fields / total_fields)
-
-
-def _build_extracted_fields(profile: UserProfile) -> dict[str, bool]:
-    """Build extracted_fields dict for UI."""
-    return {
-        "core_values": bool(profile.core_values),
-        "fears": bool(profile.fears),
-        "hidden_tensions": bool(profile.hidden_tensions),
-        "decision_style": bool(profile.decision_style),
-        "self_narrative": bool(profile.self_narrative),
-        "current_dilemma": bool(profile.current_dilemma),
-        "job_title": bool(profile.career.job_title),
-        "career_goal": bool(profile.career.career_goal),
-        "income_level": bool(profile.financial.income_level),
-        "money_mindset": bool(profile.financial.money_mindset),
-        "relationships": bool(profile.personal.relationships),
-        "hobbies": bool(profile.personal.hobbies),
-        "life_stage": bool(profile.life_situation.life_stage),
-    }
-
-
-def _check_readiness(profile: UserProfile) -> bool:
-    """Check if profile is ready for CurrentSelf generation."""
-    has_dilemma = bool(profile.current_dilemma and len(str(profile.current_dilemma)) > 10)
-    has_psychology = bool(profile.core_values) and bool(profile.fears)
-    has_narrative = bool(profile.self_narrative) or bool(
-        profile.decision_style and profile.hidden_tensions
-    )
-    return bool(has_dilemma and has_psychology and has_narrative)

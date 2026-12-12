@@ -15,8 +15,10 @@ import sqlite3
 import time
 import wave
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 
+from anyio import CancelScope
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -31,21 +33,31 @@ CODE_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
 MAX_AUDIO_SECONDS = 30
 MAX_AUDIO_BODY = 1_300_000
 MAX_JSON_BODY = 32_000
+INTERVIEW_REPLY = "/interview/reply"
+INTERVIEW_REGULAR_REPLIES = 8
+INTERVIEW_REPLY_RESERVE = 3
+INTERVIEW_RETRY_LIMIT = 3
+TURN_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,80}")
 
-# Separate budgets let a visitor finish onboarding even if they run out of voice.
+_LIMIT_DETAILS = {
+    INTERVIEW_REPLY: "This session has used all its interview replies.",
+}
+
 POST_LIMITS = {
     "/interview/start": 2,
-    "/interview/reply": 6,
-    "/interview/tts": 8,
-    "/interview/transcribe": 5,
+    INTERVIEW_REPLY: INTERVIEW_REGULAR_REPLIES + INTERVIEW_REPLY_RESERVE,
     "/interview/complete": 2,
     "/pipeline/start-exploration": 2,
     "/conversation/reply": 5,
-    "/conversation/tts": 7,
-    "/conversation/transcribe": 4,
     "/pipeline/branch-conversation": 1,
 }
-SHARED_LIMITS = {"tts_characters": 5500, "stt_seconds": 120}
+# Voice requests still use the session lease and per-request validation.
+VOICE_POST_ROUTES = {
+    "/interview/transcribe",
+    "/interview/tts",
+    "/conversation/transcribe",
+    "/conversation/tts",
+}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS recruiter_claims (
@@ -61,6 +73,14 @@ CREATE TABLE IF NOT EXISTS recruiter_usage (
     action TEXT NOT NULL,
     used INTEGER NOT NULL,
     PRIMARY KEY (token, action)
+);
+CREATE TABLE IF NOT EXISTS recruiter_interview_turns (
+    token TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    completed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (token, turn_id)
 );
 """
 
@@ -85,7 +105,7 @@ def _text(payload: dict, field: str, max_length: int, *, required: bool = True) 
         raise HTTPException(400, f"{field} must be between 1 and {max_length} characters.")
 
 
-def _canonical_wav(payload: dict) -> int:
+def _canonical_wav(payload: dict) -> None:
     """Send only bounded PCM to STT. The browser supplies a short downsampled clip."""
     try:
         encoded = payload["audioBase64"]
@@ -112,7 +132,20 @@ def _canonical_wav(payload: dict) -> int:
         audio.writeframes(samples)
     payload["audioBase64"] = base64.b64encode(canonical.getvalue()).decode()
     payload["mimeType"] = "audio/wav"
-    return (frame_count + 15999) // 16000
+
+
+@dataclass(frozen=True)
+class Reservation:
+    lease: str
+    focused_reply: bool
+
+
+def _limit_error(name: str) -> HTTPException:
+    return HTTPException(
+        429,
+        _LIMIT_DETAILS.get(name, "This session has reached its limit for this action."),
+        headers={"x-demo-limit": name},
+    )
 
 
 class RecruiterStore:
@@ -145,7 +178,18 @@ class RecruiterStore:
                 raise HTTPException(429, detail)
             db.execute("INSERT INTO recruiter_claims (token, code, session) VALUES (?, ?, ?)", (token, code, session))
 
-    def reserve(self, token: str, action: str, extra: dict[str, int]) -> str:
+    def interview_budget(self, token: str) -> dict[str, int]:
+        with closing(self._connect()) as db:
+            used = dict(db.execute("SELECT action, used FROM recruiter_usage WHERE token = ?", (token,)))
+        replies = used.get(INTERVIEW_REPLY, 0)
+        return {
+            "regularReplies": max(0, INTERVIEW_REGULAR_REPLIES - replies),
+            "replies": max(0, POST_LIMITS[INTERVIEW_REPLY] - replies),
+        }
+
+    def reserve(
+        self, token: str, action: str, turn_id: str | None = None, fingerprint: str = "",
+    ) -> Reservation:
         lease = secrets.token_hex(16)
         now = int(time.time())
         with closing(self._connect()) as db, db:
@@ -155,27 +199,60 @@ class RecruiterStore:
             ).fetchone()[0]
             if busy_until > now:
                 raise HTTPException(409, "Wait for the previous request to finish.")
-            limits = {action: (1, POST_LIMITS[action])}
-            limits.update({name: (amount, SHARED_LIMITS[name]) for name, amount in extra.items()})
-            for name, (amount, limit) in limits.items():
-                previous = db.execute(
-                    "SELECT used FROM recruiter_usage WHERE token = ? AND action = ?", (token, name)
+            used = dict(db.execute("SELECT action, used FROM recruiter_usage WHERE token = ?", (token,)))
+            limits = {action: POST_LIMITS[action]} if action in POST_LIMITS else {}
+
+            if turn_id:
+                row = db.execute(
+                    """SELECT fingerprint, attempts, completed FROM recruiter_interview_turns
+                       WHERE token = ? AND turn_id = ?""",
+                    (token, turn_id),
                 ).fetchone()
-                if (previous[0] if previous else 0) + amount > limit:
-                    raise HTTPException(429, "This session has reached its limit for this action.")
+                if row is None:
+                    db.execute(
+                        "INSERT INTO recruiter_interview_turns (token, turn_id, fingerprint) VALUES (?, ?, ?)",
+                        (token, turn_id, fingerprint),
+                    )
+                else:
+                    saved_fingerprint, attempts, completed = row
+                    if saved_fingerprint != fingerprint:
+                        raise HTTPException(409, "This message ID already belongs to a different answer.")
+                    limits = {}
+                    if not completed:
+                        if attempts >= 2:
+                            raise HTTPException(
+                                429, "This message has used its retry. You can still send a new answer if replies remain.",
+                                headers={"x-demo-limit": "interview_retry"},
+                            )
+                        limits["interview_retries"] = INTERVIEW_RETRY_LIMIT
+                        db.execute(
+                            """UPDATE recruiter_interview_turns SET attempts = attempts + 1
+                               WHERE token = ? AND turn_id = ?""",
+                            (token, turn_id),
+                        )
+
+            for name, limit in limits.items():
+                if used.get(name, 0) >= limit:
+                    raise _limit_error(name)
                 db.execute(
                     """INSERT INTO recruiter_usage (token, action, used) VALUES (?, ?, ?)
                        ON CONFLICT(token, action) DO UPDATE SET used = used + excluded.used""",
-                    (token, name, amount),
+                    (token, name, 1),
                 )
+                used[name] = used.get(name, 0) + 1
             db.execute(
                 "UPDATE recruiter_claims SET lease = ?, lease_until = ? WHERE token = ?",
                 (lease, now + 180, token),
             )
-        return lease
+        return Reservation(lease, action == INTERVIEW_REPLY and used.get(action, 0) > INTERVIEW_REGULAR_REPLIES)
 
-    def release(self, token: str, lease: str) -> None:
+    def release(self, token: str, lease: str, completed_turn: str | None = None) -> None:
         with closing(self._connect()) as db, db:
+            if completed_turn:
+                db.execute(
+                    "UPDATE recruiter_interview_turns SET completed = 1 WHERE token = ? AND turn_id = ?",
+                    (token, completed_turn),
+                )
             db.execute(
                 "UPDATE recruiter_claims SET lease = NULL, lease_until = 0 WHERE token = ? AND lease = ?",
                 (token, lease),
@@ -202,14 +279,32 @@ class RecruiterAccess:
             await self.app(scope, receive, send)
             return
 
+        request = Request(scope, receive)
+        route = scope["path"][len(PREFIX):]
+        request_id = secrets.token_hex(8)
+        started = time.monotonic()
+        session = None
+        hashed_token = ""
+
         async def no_store(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = [(k, v) for k, v in message["headers"] if k.lower() != b"cache-control"]
-                message["headers"] = [*headers, (b"cache-control", b"no-store")]
+                headers.extend([(b"cache-control", b"no-store"), (b"x-request-id", request_id.encode())])
+                if session and route.startswith("/interview/"):
+                    try:
+                        budget = await run_in_threadpool(self.store.interview_budget, hashed_token)
+                        headers.append((b"x-interview-budget", json.dumps(budget, separators=(",", ":")).encode()))
+                    except sqlite3.Error:
+                        logger.warning("Could not read interview budget request_id=%s", request_id)
+                message["headers"] = headers
+                if message["status"] >= 400 and route.startswith("/interview/"):
+                    limit = next((v.decode() for k, v in headers if k == b"x-demo-limit"), "")
+                    logger.warning(
+                        "Interview request failed request_id=%s route=%s status=%d limit=%s elapsed_ms=%d",
+                        request_id, route, message["status"], limit, (time.monotonic() - started) * 1000,
+                    )
             await send(message)
 
-        request = Request(scope, receive)
-        route = scope["path"][len(PREFIX):]
         try:
             now = int(time.time())
             invite_open = bool(self.code and self.session_limit and now < self.expires_at)
@@ -230,9 +325,9 @@ class RecruiterAccess:
             elif not session:
                 raise HTTPException(403, "Start a session from the Tomorrow You homepage.")
             else:
-                await self.dispatch(request, route, session, hashed_token, no_store)
+                await self.dispatch(request, route, session, hashed_token, request_id, no_store)
         except HTTPException as exc:
-            await JSONResponse({"detail": exc.detail}, exc.status_code)(scope, receive, no_store)
+            await JSONResponse({"detail": exc.detail}, exc.status_code, headers=exc.headers)(scope, receive, no_store)
         except sqlite3.Error:
             await JSONResponse({"detail": "Recruiter access is temporarily unavailable."}, 503)(scope, receive, no_store)
 
@@ -269,7 +364,9 @@ class RecruiterAccess:
                             path="/recruiter-api", max_age=max(0, expiry - int(time.time())))
         return response
 
-    async def dispatch(self, request: Request, route: str, session: str, token: str, send: Send) -> None:
+    async def dispatch(
+        self, request: Request, route: str, session: str, token: str, request_id: str, send: Send,
+    ) -> None:
         scope = {**request.scope, "path": route, "raw_path": route.encode()}
         if request.method == "GET":
             if route == "/interview/status":
@@ -280,22 +377,28 @@ class RecruiterAccess:
             await self.app(scope, request.receive, send)
             return
 
-        if request.method != "POST" or route not in POST_LIMITS:
+        if request.method != "POST" or (route not in POST_LIMITS and route not in VOICE_POST_ROUTES):
             raise HTTPException(404, "This action is unavailable for recruiter access.")
         is_audio = route.endswith("/transcribe")
         payload = await self.json_body(request, MAX_AUDIO_BODY if is_audio else MAX_JSON_BODY)
         if payload.get("sessionId") != session or "session_id" in payload:
             raise HTTPException(403, "This invite can only access its own session.")
-        units: dict[str, int] = {}
         if is_audio:
-            units["stt_seconds"] = _canonical_wav(payload)
+            _canonical_wav(payload)
         elif route.endswith("/tts"):
             _text(payload, "text", 1600)
-            units["tts_characters"] = len(payload["text"])
         if route == "/interview/start":
             _text(payload, "userName", 60)
-        if route == "/interview/reply":
+        turn_id = None
+        fingerprint = ""
+        if route == INTERVIEW_REPLY:
             _text(payload, "userMessage", 2400)
+            turn_id = payload.get("turnId")
+            if turn_id is not None and (
+                not isinstance(turn_id, str) or not TURN_ID_PATTERN.fullmatch(turn_id)
+            ):
+                raise HTTPException(400, "Invalid interview message ID.")
+            fingerprint = _digest(payload["userMessage"].strip())
         if route == "/interview/complete":
             _text(payload, "userConfirmedDilemma", 500, required=False)
         if route == "/conversation/reply":
@@ -327,14 +430,37 @@ class RecruiterAccess:
             consumed = True
             return {"type": "http.request", "body": body, "more_body": False}
 
-        lease = await run_in_threadpool(self.store.reserve, token, route, units)
+        reservation = await run_in_threadpool(self.store.reserve, token, route, turn_id, fingerprint)
+        scope["state"] = {
+            **scope.get("state", {}),
+            "focused_interview_reply": reservation.focused_reply,
+            "request_id": request_id,
+        }
+        response_status = 0
+        released = False
+
+        async def release(completed_turn: str | None = None) -> None:
+            nonlocal released
+            if not released:
+                try:
+                    await run_in_threadpool(self.store.release, token, reservation.lease, completed_turn)
+                    released = True
+                except sqlite3.Error:
+                    logger.exception("Could not release recruiter request lease.")
+
+        async def forward_response(message: Message) -> None:
+            nonlocal response_status
+            if message["type"] == "http.response.start":
+                response_status = message["status"]
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                await release(turn_id if 200 <= response_status < 300 else None)
+            await send(message)
+
         try:
-            await self.app(scope, forwarded_receive, send)
+            await self.app(scope, forwarded_receive, forward_response)
         finally:
-            try:
-                await run_in_threadpool(self.store.release, token, lease)
-            except sqlite3.Error:
-                logger.exception("Could not release recruiter request lease.")
+            with CancelScope(shield=True):
+                await release()
 
     async def json_body(self, request: Request, limit: int) -> dict:
         if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/json":

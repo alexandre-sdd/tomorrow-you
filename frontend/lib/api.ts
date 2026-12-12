@@ -73,7 +73,42 @@ async function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-async function apiFetch<T>(path: string, init?: RequestInit, base = apiBase()): Promise<T> {
+export interface InterviewBudget {
+  regularReplies: number;
+  replies: number;
+}
+
+function readInterviewBudget(response: Response): InterviewBudget | null {
+  const header = response.headers.get("x-interview-budget");
+  if (!header) return null;
+  try {
+    const budget = JSON.parse(header) as InterviewBudget;
+    if ([budget.regularReplies, budget.replies]
+      .every((value) => Number.isInteger(value) && value >= 0)) return budget;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly limit: string | null;
+  readonly budget: InterviewBudget | null;
+  readonly requestId: string | null;
+
+  constructor(message: string, response: Response) {
+    super(message);
+    this.status = response.status;
+    this.limit = response.headers.get("x-demo-limit");
+    this.budget = readInterviewBudget(response);
+    this.requestId = response.headers.get("x-request-id");
+  }
+}
+
+async function apiFetch<T>(
+  path: string, init?: RequestInit, base = apiBase(), observe?: (response: Response) => void,
+): Promise<T> {
   const response = await fetch(`${base}${path}`, {
     ...init,
     headers: {
@@ -82,13 +117,14 @@ async function apiFetch<T>(path: string, init?: RequestInit, base = apiBase()): 
     },
   });
 
+  observe?.(response);
   const text = (await response.text()).trim();
   const contentType = response.headers.get("content-type")?.toLowerCase();
   if (text.startsWith("<") || contentType?.startsWith("text/html")) {
     if (response.status === 403) {
-      throw new Error("Starting or using a session requires private demo access.");
+      throw new ApiError("Starting or using a session requires private demo access.", response);
     }
-    throw new Error(`The demo API returned a web page (HTTP ${response.status}).`);
+    throw new ApiError(`The demo API returned a web page (HTTP ${response.status}).`, response);
   }
 
   let data: unknown = {};
@@ -104,10 +140,9 @@ async function apiFetch<T>(path: string, init?: RequestInit, base = apiBase()): 
 
   if (!response.ok) {
     const detail = asObject(data).detail;
-    throw new Error(
-      typeof detail === "string" && detail.trim()
-        ? detail
-        : text || `Request failed: ${response.status}`,
+    throw new ApiError(
+      typeof detail === "string" && detail.trim() ? detail : `Request failed: ${response.status}`,
+      response,
     );
   }
 
@@ -180,23 +215,24 @@ export function normalizeUserProfile(raw: unknown): UserProfile {
   };
 }
 
-export interface InterviewStartResponse {
+interface InterviewProgress {
   sessionId: string;
-  agentMessage: string;
   profileCompleteness: number;
   extractedFields: Record<string, boolean>;
+  isReadyForGeneration: boolean;
+  budget: InterviewBudget | null;
 }
 
-export interface InterviewReplyResponse {
-  sessionId: string;
+export interface InterviewStartResponse extends InterviewProgress {
   agentMessage: string;
-  profileCompleteness: number;
-  extractedFields: Record<string, boolean>;
 }
+
+export type InterviewReplyResponse = InterviewStartResponse;
 
 export interface InterviewTranscribeResponse {
   sessionId: string;
   transcriptText: string;
+  budget: InterviewBudget | null;
 }
 
 export interface ConversationTranscribeResponse {
@@ -205,12 +241,9 @@ export interface ConversationTranscribeResponse {
   transcriptText: string;
 }
 
-export interface InterviewStatusResponse {
-  sessionId: string;
-  profileCompleteness: number;
-  extractedFields: Record<string, boolean>;
+export interface InterviewStatusResponse extends InterviewProgress {
   currentDilemma: string | null;
-  isReadyForGeneration: boolean;
+  messages: Array<{ id: string; role: "user" | "assistant"; content: string }>;
 }
 
 export interface InterviewCompleteResponse {
@@ -258,59 +291,72 @@ export interface BranchConversationResponse {
   message: string;
 }
 
+async function interviewFetch(
+  path: string, init?: RequestInit, timeoutMs = 25_000,
+): Promise<{ raw: Dict; budget: InterviewBudget | null }> {
+  let budget: InterviewBudget | null = null;
+  const raw = await apiFetch<Dict>(
+    path, { ...init, signal: AbortSignal.timeout(timeoutMs) }, apiBase(),
+    (response) => { budget = readInterviewBudget(response); },
+  );
+  return { raw, budget };
+}
+
+function normalizeInterviewProgress(raw: Dict, sessionId: string, budget: InterviewBudget | null): InterviewProgress {
+  return {
+    sessionId: getStr(raw, "sessionId", "session_id") || sessionId,
+    profileCompleteness: getNum(raw, "profileCompleteness", "profile_completeness"),
+    extractedFields: asObject(raw.extractedFields ?? raw.extracted_fields) as Record<string, boolean>,
+    isReadyForGeneration: Boolean(raw.isReadyForGeneration ?? raw.is_ready_for_generation),
+    budget,
+  };
+}
+
 export async function startInterview(sessionId: string, userName: string): Promise<InterviewStartResponse> {
-  const raw = await apiFetch<Dict>("/interview/start", {
+  const { raw, budget } = await interviewFetch("/interview/start", {
     method: "POST",
     body: JSON.stringify({ sessionId, userName }),
   });
-
   return {
-    sessionId: getStr(raw, "sessionId", "session_id") || sessionId,
+    ...normalizeInterviewProgress(raw, sessionId, budget),
     agentMessage: getStr(raw, "agentMessage", "agent_message"),
-    profileCompleteness: getNum(raw, "profileCompleteness", "profile_completeness"),
-    extractedFields: (asObject(raw.extractedFields ?? raw.extracted_fields) as Record<string, boolean>) || {},
   };
 }
 
 export async function replyInterview(
   sessionId: string,
   userMessage: string,
+  turnId: string,
 ): Promise<InterviewReplyResponse> {
-  const raw = await apiFetch<Dict>("/interview/reply", {
+  const { raw, budget } = await interviewFetch("/interview/reply", {
     method: "POST",
-    body: JSON.stringify({ sessionId, userMessage }),
-  });
-
+    body: JSON.stringify({ sessionId, userMessage, turnId }),
+  }, 65_000);
   return {
-    sessionId: getStr(raw, "sessionId", "session_id") || sessionId,
+    ...normalizeInterviewProgress(raw, sessionId, budget),
     agentMessage: getStr(raw, "agentMessage", "agent_message"),
-    profileCompleteness: getNum(raw, "profileCompleteness", "profile_completeness"),
-    extractedFields: (asObject(raw.extractedFields ?? raw.extracted_fields) as Record<string, boolean>) || {},
   };
 }
 
 export async function transcribeInterviewAudio(params: {
   sessionId: string;
   audioBlob: Blob;
-  languageCode?: string;
+  onClipLimit: () => void;
 }): Promise<InterviewTranscribeResponse> {
-  const blob = apiBase() === RECRUITER_API ? await recruiterAudio(params.audioBlob) : params.audioBlob;
+  const blob = apiBase() === RECRUITER_API
+    ? await recruiterAudio(params.audioBlob, params.onClipLimit)
+    : params.audioBlob;
   const mimeType = blob.type || "audio/webm";
   const audioBase64 = await blobToBase64(blob);
 
-  const raw = await apiFetch<Dict>("/interview/transcribe", {
+  const { raw, budget } = await interviewFetch("/interview/transcribe", {
     method: "POST",
-    body: JSON.stringify({
-      sessionId: params.sessionId,
-      audioBase64,
-      mimeType,
-      languageCode: params.languageCode || undefined,
-    }),
-  });
-
+    body: JSON.stringify({ sessionId: params.sessionId, audioBase64, mimeType }),
+  }, 35_000);
   return {
     sessionId: getStr(raw, "sessionId", "session_id") || params.sessionId,
     transcriptText: getStr(raw, "transcriptText", "transcript_text"),
+    budget,
   };
 }
 
@@ -321,6 +367,7 @@ export async function synthesizeInterviewAudio(params: {
 }): Promise<Blob> {
   const response = await fetch(`${apiBase()}/interview/tts`, {
     method: "POST",
+    signal: AbortSignal.timeout(35_000),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       sessionId: params.sessionId,
@@ -331,19 +378,14 @@ export async function synthesizeInterviewAudio(params: {
 
   if (!response.ok) {
     let detail = `Request failed: ${response.status}`;
+    const text = await response.text();
     try {
-      const payload = (await response.json()) as Dict;
-      const serverDetail = payload.detail;
-      if (typeof serverDetail === "string" && serverDetail.trim()) {
-        detail = serverDetail;
-      }
+      const serverDetail = asObject(JSON.parse(text)).detail;
+      if (typeof serverDetail === "string" && serverDetail.trim()) detail = serverDetail;
     } catch {
-      const rawText = await response.text();
-      if (rawText.trim()) {
-        detail = rawText;
-      }
+      // Keep the status message for an undecodable proxy response.
     }
-    throw new Error(detail);
+    throw new ApiError(detail, response);
   }
 
   return response.blob();
@@ -417,14 +459,16 @@ export async function synthesizeConversationAudio(params: {
 }
 
 export async function getInterviewStatus(sessionId: string): Promise<InterviewStatusResponse> {
-  const raw = await apiFetch<Dict>(`/interview/status?session_id=${encodeURIComponent(sessionId)}`);
-
+  const { raw, budget } = await interviewFetch(`/interview/status?session_id=${encodeURIComponent(sessionId)}`);
+  const messages = getArr(raw, "messages").flatMap<InterviewStatusResponse["messages"][number]>((item) => {
+    const { id, role, content } = asObject(item);
+    if (typeof id !== "string" || (role !== "user" && role !== "assistant") || typeof content !== "string") return [];
+    return [{ id, role, content }];
+  });
   return {
-    sessionId: getStr(raw, "sessionId", "session_id") || sessionId,
-    profileCompleteness: getNum(raw, "profileCompleteness", "profile_completeness"),
-    extractedFields: (asObject(raw.extractedFields ?? raw.extracted_fields) as Record<string, boolean>) || {},
+    ...normalizeInterviewProgress(raw, sessionId, budget),
     currentDilemma: getStr(raw, "currentDilemma", "current_dilemma") || null,
-    isReadyForGeneration: Boolean(raw.isReadyForGeneration ?? raw.is_ready_for_generation),
+    messages,
   };
 }
 

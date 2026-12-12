@@ -192,6 +192,7 @@ class InterviewReplyRequest(BaseModel):
 
     session_id: str
     user_message: str
+    turn_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,80}$")
     stream: bool = Field(
         default=False,
         description="When true, clients should use /interview/reply-stream for SSE token streaming.",
@@ -250,6 +251,12 @@ class ConversationTtsRequest(BaseModel):
     voice_gender: Literal["male", "female"] | None = None
 
 
+class InterviewTranscriptMessage(BaseModel):
+    id: str
+    role: Literal["user", "assistant"]
+    content: str
+
+
 class InterviewStatusResponse(BaseModel):
     model_config = _camel_config()
 
@@ -258,6 +265,7 @@ class InterviewStatusResponse(BaseModel):
     extracted_fields: dict[str, bool]  # field_name -> is_extracted
     current_dilemma: str | None = None
     is_ready_for_generation: bool = False
+    messages: list[InterviewTranscriptMessage] = Field(default_factory=list)
 
 
 class InterviewReplyResponse(BaseModel):
@@ -267,6 +275,7 @@ class InterviewReplyResponse(BaseModel):
     agent_message: str
     profile_completeness: float = Field(ge=0.0, le=1.0)
     extracted_fields: dict[str, bool]
+    is_ready_for_generation: bool = False
 
 
 class InterviewCompleteRequest(BaseModel):

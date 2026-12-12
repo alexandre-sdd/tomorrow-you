@@ -1,32 +1,37 @@
 "use client";
 
-import { ChatPanel } from "@/components/ChatPanel";
+import { ChatPanel, type ChatMessage } from "@/components/ChatPanel";
 import { InputBar } from "@/components/InputBar";
 import { ScreenHeader } from "@/components/ScreenHeader";
 
-interface InterviewMessage {
-  id: string;
-  role: "user" | "assistant" | "system";
-  content: string;
-}
+import type { InterviewBudget } from "@/lib/api";
+import { MAX_VOICE_CLIP_SECONDS } from "@/lib/recruiter";
 
 interface InterviewScreenProps {
   sessionId: string;
   profileCompleteness: number;
   isReadyForGeneration: boolean;
   isSending: boolean;
+  isRefreshing: boolean;
+  isStartingRecording: boolean;
+  budget: InterviewBudget | null;
+  issue: string;
+  recordingNotice: string;
+  onRetryClip?: () => Promise<void>;
+  onRetryMessage: (message: ChatMessage) => void;
   isCompleting: boolean;
   isRecording: boolean;
   isTranscribing: boolean;
   isSynthesizing: boolean;
   isPlaying: boolean;
   canReplayLastAudio: boolean;
-  messages: InterviewMessage[];
+  messages: ChatMessage[];
   onSend: (text: string) => Promise<void>;
   onRefreshStatus: () => Promise<void>;
   onComplete: () => Promise<void>;
   onStartRecording: () => Promise<void>;
-  onStopRecording: () => Promise<void>;
+  onStopRecording: () => void;
+  onCancelRecording: () => void;
   onReplayLastAudio: () => Promise<void>;
 }
 
@@ -35,6 +40,13 @@ export function InterviewScreen({
   profileCompleteness,
   isReadyForGeneration,
   isSending,
+  isRefreshing,
+  isStartingRecording,
+  budget,
+  issue,
+  recordingNotice,
+  onRetryClip,
+  onRetryMessage,
   isCompleting,
   isRecording,
   isTranscribing,
@@ -47,23 +59,33 @@ export function InterviewScreen({
   onComplete,
   onStartRecording,
   onStopRecording,
+  onCancelRecording,
   onReplayLastAudio,
 }: InterviewScreenProps) {
   const completionPct = profileCompleteness * 100;
-  const canComplete = completionPct >= 50;
+  const canComplete = isReadyForGeneration;
+  const repliesExhausted = budget?.replies === 0;
+  const inReserve = Boolean(budget && budget.regularReplies === 0 && budget.replies > 0);
   const isVoiceBusy = isTranscribing || isSynthesizing;
-  const inputDisabled = isSending || isCompleting || isVoiceBusy || isRecording;
+  const mutationBusy = isSending || isCompleting || isVoiceBusy;
+  const isBusy = mutationBusy || isRecording || isStartingRecording;
   const recordButtonLabel = isRecording ? "■" : "🎙";
-  const recordButtonTitle = isRecording ? "Release to stop" : "Hold to talk";
+  const recordButtonTitle = isRecording ? "Release to send recording" : "Hold to talk";
   const voiceStatus = isRecording
-    ? "Recording..."
-    : isTranscribing
-      ? "Transcribing..."
-      : isSynthesizing
-        ? "Synthesizing reply..."
-        : isPlaying
-          ? "Playing reply..."
-          : "Voice ready";
+    ? `Recording · up to ${MAX_VOICE_CLIP_SECONDS} seconds`
+    : isStartingRecording
+      ? "Waiting for microphone…"
+      : isTranscribing
+        ? "Transcribing recording…"
+        : isSending
+          ? "Waiting for reply…"
+          : isSynthesizing
+            ? "Preparing spoken reply…"
+            : isPlaying
+              ? "Playing reply…"
+              : repliesExhausted
+                ? ""
+                : `Hold to talk · up to ${MAX_VOICE_CLIP_SECONDS} seconds`;
 
   return (
     <section className="stack-screen">
@@ -82,13 +104,13 @@ export function InterviewScreen({
           <span style={{ width: `${Math.max(4, Math.round(completionPct))}%` }} />
         </div>
         <div className="status-actions">
-          <button type="button" className="ghost-button" onClick={onRefreshStatus} disabled={isSending || isCompleting}>
-            Refresh status
+          <button type="button" className="ghost-button" onClick={onRefreshStatus} disabled={isBusy || isRefreshing}>
+            {isRefreshing ? "Refreshing…" : "Refresh status"}
           </button>
           <button
             type="button"
             onClick={onComplete}
-            disabled={isSending || isCompleting || !canComplete}
+            disabled={isBusy || !canComplete}
             title={canComplete ? "" : "Complete unlocks at 50% profile completeness"}
           >
             {isCompleting ? "Generating current self..." : "Complete and generate futures"}
@@ -99,39 +121,53 @@ export function InterviewScreen({
             type="button"
             className="ghost-button"
             onClick={onReplayLastAudio}
-            disabled={!canReplayLastAudio || isRecording || isTranscribing}
+            disabled={!canReplayLastAudio || isBusy}
           >
             Play last reply
           </button>
-          <p className="voice-status">{voiceStatus}</p>
+          {voiceStatus ? <p className="voice-status" role="status">{voiceStatus}</p> : null}
         </div>
-        {!canComplete ? (
+        {!canComplete && !repliesExhausted ? (
+          <p className="status-hint">Reach 50% to unlock completion.</p>
+        ) : null}
+        {budget ? (
           <p className="status-hint">
-            Reach 50.0% to unlock completion.
+            {repliesExhausted
+              ? canComplete
+                ? "All replies used. You can still generate futures."
+                : "This session has used all its replies and is below 50%. Your conversation is still here."
+              : inReserve
+                ? `${budget.replies} reserved ${budget.replies === 1 ? "reply" : "replies"} left for focused follow-up questions.`
+                : `${budget.regularReplies} regular ${budget.regularReplies === 1 ? "reply" : "replies"} left.`}
           </p>
         ) : null}
-        {isReadyForGeneration ? (
-          <p className="status-hint">
-            Interview agent also marks profile as ready.
-          </p>
+        {recordingNotice ? <p className="status-hint" role="status">{recordingNotice}</p> : null}
+        {issue ? <p className="status-hint" role="alert">{issue}</p> : null}
+        {onRetryClip && !repliesExhausted ? (
+          <button type="button" className="ghost-button" disabled={isBusy} onClick={onRetryClip}>
+            Retry transcription
+          </button>
         ) : null}
       </div>
 
       <ChatPanel
         messages={messages}
         emptyText="Interview will appear here after session starts."
+        onRetry={onRetryMessage}
+        retryDisabled={isBusy}
       />
 
       <InputBar
         placeholder="Type your response..."
         submitLabel={isSending ? "Sending..." : "Send"}
-        disabled={inputDisabled}
+        disabled={isBusy || repliesExhausted}
         secondaryActionLabel={recordButtonLabel}
         secondaryActionTitle={recordButtonTitle}
         secondaryActionClassName={isRecording ? "recording-button icon-button" : "ghost-button icon-button"}
-        secondaryActionDisabled={isCompleting || isSending || isVoiceBusy}
+        secondaryActionDisabled={mutationBusy || repliesExhausted}
         onSecondaryActionPressStart={onStartRecording}
         onSecondaryActionPressEnd={onStopRecording}
+        onSecondaryActionPressCancel={onCancelRecording}
         onSubmit={onSend}
       />
     </section>

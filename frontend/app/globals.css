@@ -316,6 +316,31 @@ button:disabled {
   color: var(--muted);
 }
 
+.chat-turn {
+  display: grid;
+  min-width: 0;
+}
+
+.message-delivery {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.message-delivery button {
+  padding: 3px 10px;
+  font-size: inherit;
+}
+
+.input-row button.icon-button {
+  touch-action: none;
+}
+
 .message-bubble {
   max-width: min(780px, 100%);
   border-radius: 22px;
