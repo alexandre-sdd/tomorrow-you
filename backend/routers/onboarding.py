@@ -791,7 +791,6 @@ async def interview_reply_stream(request: InterviewReplyRequest) -> StreamingRes
     )
 
 
-@router.post("/live-transcription-token")
 async def create_interview_live_transcription_token(
     request: InterviewLiveTranscriptionRequest, http: Request,
 ) -> JSONResponse:
@@ -814,12 +813,13 @@ async def create_interview_live_transcription_token(
 
 
 @router.post("/transcribe", response_model=InterviewTranscribeResponse)
-async def interview_transcribe(request: InterviewTranscribeRequest) -> InterviewTranscribeResponse:
-    """
-    Transcribe one recorded interview audio turn using ElevenLabs STT.
+async def interview_transcribe(
+    request: InterviewTranscribeRequest | InterviewLiveTranscriptionRequest, http: Request,
+) -> InterviewTranscribeResponse | JSONResponse:
+    """Start live transcription or transcribe one saved recording."""
+    if isinstance(request, InterviewLiveTranscriptionRequest):
+        return await create_interview_live_transcription_token(request, http)
 
-    Expects base64 audio from the frontend (raw base64 or data URL).
-    """
     _require_voice_enabled()
     runtime_voice = get_runtime_config().interview_voice
 

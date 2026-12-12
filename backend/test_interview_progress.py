@@ -337,17 +337,19 @@ class InterviewProgressTests(unittest.TestCase):
 
     def test_live_token_is_session_bound_and_does_not_use_a_reply(self) -> None:
         browser = self.public_browser()
-        path = "/recruiter-api/interview/live-transcription-token"
-        self.assertEqual(browser.post(path, json={"sessionId": "unknown"}).status_code, 403)
+        path = "/recruiter-api/interview/transcribe"
+        self.assertEqual(browser.post(path, json={"sessionId": "unknown", "live": True}).status_code, 403)
         session = browser.post("/recruiter-api/access", json={}).json()
         browser.post("/recruiter-api/interview/start", json={**session, "userName": "Traveler"})
 
         with patch.dict("os.environ", {"RAILWAY_ENVIRONMENT_ID": "production"}), patch.object(
             onboarding.ElevenLabsInterviewVoiceService, "create_realtime_token", return_value="single-use-test-token",
         ) as issue:
-            self.assertEqual(self.client.post("/interview/live-transcription-token", json=session).status_code, 403)
-            self.assertEqual(browser.post(path, json={"sessionId": "another"}).status_code, 403)
-            accepted = browser.post(path, json=session)
+            live = {**session, "live": True}
+            self.assertEqual(self.client.post("/interview/transcribe", json=live).status_code, 403)
+            self.assertEqual(browser.post(path, json={"sessionId": "another", "live": True}).status_code, 403)
+            self.assertEqual(browser.post(path, json={**live, "audioBase64": "unexpected"}).status_code, 400)
+            accepted = browser.post(path, json=live)
             self.assertEqual(accepted.status_code, 200)
             self.assertEqual(accepted.json(), {"token": "single-use-test-token"})
             self.assertEqual(accepted.headers["cache-control"], "no-store")
@@ -358,4 +360,4 @@ class InterviewProgressTests(unittest.TestCase):
             onboarding.ElevenLabsInterviewVoiceService, "create_realtime_token",
             side_effect=onboarding.ElevenLabsVoiceError("unavailable"),
         ):
-            self.assertEqual(browser.post(path, json=session).status_code, 503)
+            self.assertEqual(browser.post(path, json={**session, "live": True}).status_code, 503)

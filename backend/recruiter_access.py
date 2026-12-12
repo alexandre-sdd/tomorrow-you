@@ -53,7 +53,6 @@ POST_LIMITS = {
 }
 # Voice requests still use the session lease and per-request validation.
 VOICE_POST_ROUTES = {
-    "/interview/live-transcription-token",
     "/interview/transcribe",
     "/interview/tts",
     "/conversation/transcribe",
@@ -384,7 +383,10 @@ class RecruiterAccess:
         payload = await self.json_body(request, MAX_AUDIO_BODY if is_audio else MAX_JSON_BODY)
         if payload.get("sessionId") != session or "session_id" in payload:
             raise HTTPException(403, "This invite can only access its own session.")
-        if is_audio:
+        if route == "/interview/transcribe" and payload.get("live") is True:
+            if payload.keys() != {"sessionId", "live"}:
+                raise HTTPException(400, "Live transcription requests only need the session ID.")
+        elif is_audio:
             _canonical_wav(payload)
         elif route.endswith("/tts"):
             _text(payload, "text", 1600)

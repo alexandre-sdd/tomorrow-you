@@ -203,6 +203,7 @@ class InterviewLiveTranscriptionRequest(BaseModel):
     model_config = _camel_config()
 
     session_id: str
+    live: Literal[True]
 
 
 class InterviewTranscribeRequest(BaseModel):

@@ -339,10 +339,10 @@ export async function replyInterview(
 }
 
 export async function getInterviewLiveToken(sessionId: string): Promise<string> {
-  const { raw } = await interviewFetch("/interview/live-transcription-token", {
+  const { raw } = await interviewFetch("/interview/transcribe", {
     method: "POST",
     cache: "no-store",
-    body: JSON.stringify({ sessionId }),
+    body: JSON.stringify({ sessionId, live: true }),
   }, 4_000);
   const token = getStr(raw, "token");
   if (!token) throw new Error("Live transcription is unavailable.");
